@@ -112,7 +112,7 @@ version = "0.11.3"
 version = "0.4.4"
 
 [target."cfg(not(windows))".dependencies.nix]
-version = "0.26.2"
+version = "0.32.0"
 default-features = false
 features = ["net"]
 
