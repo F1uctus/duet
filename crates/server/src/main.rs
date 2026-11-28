@@ -1,3 +1,4 @@
+use axum::serve::ListenerExt;
 use duet_protocol::Mode;
 use duet_rooms::{Hub, IceConfig, WebAssets};
 use std::{env, net::SocketAddr, path::PathBuf};
@@ -37,6 +38,12 @@ async fn main() -> anyhow::Result<()> {
             .unwrap_or_else(|| "dist/web".into()),
         bundled: &[],
     };
-    axum::serve(listener, duet_rooms::router(hub, web, origin)).await?;
+    axum::serve(
+        listener.tap_io(|socket| {
+            let _ = socket.set_nodelay(true);
+        }),
+        duet_rooms::router(hub, web, origin),
+    )
+    .await?;
     Ok(())
 }

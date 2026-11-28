@@ -20,6 +20,9 @@ read -r -a link_flags <<< "$native_flags"
 xcrun --sdk iphoneos swiftc -swift-version 5 -O -target arm64-apple-ios15.0 -sdk "$SDKROOT" \
     -import-objc-header mobile/ios/Bridge.h -o "$app/Duet" mobile/ios/main.swift "$rust_archive" \
     "${link_flags[@]}" -framework AVFoundation -framework UIKit
+if codesign -d "$app/Duet" >/dev/null 2>&1; then
+    codesign --remove-signature "$app/Duet"
+fi
 plutil -lint "$app/Info.plist"
 test "$(xcrun lipo -archs "$app/Duet")" = arm64
 ditto -c -k --keepParent "$app_dir/Payload" dist/duet-ios-unsigned.ipa

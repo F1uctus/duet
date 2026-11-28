@@ -1,5 +1,6 @@
 use super::*;
 use anyhow::{Context as _, Result, anyhow};
+use axum::serve::ListenerExt;
 use duet_rooms::{Hub, IceConfig, WebAssets};
 use futures_util::{SinkExt, StreamExt};
 use iroh::{
@@ -303,7 +304,7 @@ async fn open_iroh(address: &str) -> Result<Link> {
 async fn open_websocket(url: &Url) -> Result<Link> {
     let (socket, _) = tokio::time::timeout(
         Duration::from_secs(6),
-        tokio_tungstenite::connect_async(url.as_str()),
+        tokio_tungstenite::connect_async_with_config(url.as_str(), None, true),
     )
     .await??;
     let (mut write, mut read) = socket.split();

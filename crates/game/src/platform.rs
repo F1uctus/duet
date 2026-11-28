@@ -120,9 +120,14 @@ pub use mobile::*;
 
 #[cfg(not(any(target_os = "android", target_os = "ios", target_arch = "wasm32")))]
 pub fn copy(value: &str) -> bool {
-    arboard::Clipboard::new()
-        .and_then(|mut clipboard| clipboard.set_text(value))
-        .is_ok()
+    static CLIPBOARD: std::sync::OnceLock<Mutex<Option<arboard::Clipboard>>> =
+        std::sync::OnceLock::new();
+    CLIPBOARD
+        .get_or_init(|| Mutex::new(arboard::Clipboard::new().ok()))
+        .lock()
+        .unwrap()
+        .as_mut()
+        .is_some_and(|clipboard| clipboard.set_text(value).is_ok())
 }
 #[cfg(target_arch = "wasm32")]
 pub fn copy(_value: &str) -> bool {
