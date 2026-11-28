@@ -1,15 +1,16 @@
-use crate::{Preferences, net, platform};
+use crate::{Preferences, history::History, net, platform};
 use bevy::{
     asset::RenderAssetUsages,
     input::{
         ButtonState,
         keyboard::{Key, KeyboardInput},
         mouse::MouseWheel,
+        touch::{TouchInput, TouchPhase},
     },
     prelude::*,
     render::render_resource::{Extent3d, TextureDimension, TextureFormat},
     text::FontSize,
-    window::AppLifecycle,
+    window::{AppLifecycle, PrimaryWindow},
 };
 use duet_protocol::*;
 use duet_rules::{GameRules, WordGame};
@@ -41,7 +42,10 @@ impl Plugin for GameUi {
     fn build(&self, app: &mut App) {
         app.init_resource::<State>()
             .add_systems(Startup, setup)
-            .add_systems(Update, (input, keyboard, poll, rebuild, timer).chain())
+            .add_systems(
+                Update,
+                (input, keyboard, poll, layout, rebuild, timer).chain(),
+            )
             .add_systems(Update, scroll);
     }
 }
@@ -51,6 +55,7 @@ enum Page {
     Home,
     Setup,
     Profiles,
+    History,
     Join,
     Remote,
     Opening,
@@ -68,6 +73,9 @@ enum Field {
 enum Click {
     Page(Page),
     Difficulty(Difficulty),
+    Format(Format),
+    RoundSize(u8),
+    HistoryPage(usize),
     Shared,
     Lan,
     Join,
@@ -99,14 +107,18 @@ struct UiFont(Handle<Font>);
 struct State {
     page: Page,
     prefs: Preferences,
+    history: History,
+    history_page: usize,
     selected: usize,
     join: String,
     edit: Option<Field>,
     text: String,
     inline_edit: bool,
     dirty: bool,
+    wide: bool,
     msg: String,
     origin: Instant,
+    epoch_ms: u64,
     displayed_at: Instant,
     rtt: u64,
     local: Option<WordGame>,
@@ -131,14 +143,18 @@ impl Default for State {
                 Page::Home
             },
             prefs: platform::load(),
+            history: platform::load_history(),
+            history_page: 0,
             selected: 0,
             join: invite.unwrap_or_default(),
             edit: None,
             text: String::new(),
             inline_edit: false,
             dirty: true,
+            wide: false,
             msg: String::new(),
             origin: Instant::now(),
+            epoch_ms: platform::unix_ms(),
             displayed_at: Instant::now(),
             rtt: 0,
             local: None,
@@ -157,7 +173,7 @@ impl Default for State {
 
 impl State {
     fn now(&self) -> u64 {
-        self.origin.elapsed().as_millis() as u64
+        self.epoch_ms + self.origin.elapsed().as_millis() as u64
     }
 
     fn reset(&mut self, page: Page) {
@@ -197,6 +213,12 @@ impl State {
     }
 
     fn set_view(&mut self, snapshot: Box<Snapshot>) {
+        if self.history.record(&snapshot)
+            && let Err(error) = platform::save_history(&self.history)
+        {
+            self.msg = format!("Не удалось сохранить историю. {error}");
+            self.dirty = true;
+        }
         if snapshot.external_votes == [true; 2]
             && self
                 .view
@@ -231,6 +253,7 @@ impl State {
             id: self.command,
             match_id: snapshot.match_id,
             turn: snapshot.turn,
+            round: snapshot.round,
             action,
         };
         let seat = if matches!(action, Action::StartMatch | Action::Rematch) && self.local.is_some()
@@ -254,6 +277,9 @@ impl State {
         match action {
             Click::Page(page) => {
                 self.page = page;
+                if page == Page::History {
+                    self.history_page = 0;
+                }
                 if page == Page::Join {
                     self.selected = 0;
                 }
@@ -273,15 +299,17 @@ impl State {
                 },
             ),
             Click::Difficulty(difficulty) => {
-                self.prefs.difficulty = difficulty;
-                self.persist();
-                if self.view.is_some() {
-                    self.command(Action::SetDifficulty(difficulty));
-                }
+                self.change_settings(|settings| settings.difficulty = difficulty)
             }
+            Click::Format(format) => self.change_settings(|settings| settings.format = format),
+            Click::RoundSize(size) => {
+                self.change_settings(|settings| settings.set_round_size(size))
+            }
+            Click::HistoryPage(index) => self.history_page = index,
             Click::Shared => {
                 self.reset(Page::Game);
-                let mut game = WordGame::new(Mode::Shared, self.prefs.difficulty, platform::seed());
+                let mut game = WordGame::new(Mode::Shared, self.prefs.settings, platform::seed())
+                    .with_identity(format!("local-{:016x}", platform::seed()));
                 let now = self.now();
                 for seat in Seat::ALL {
                     game.set_player(seat, self.prefs.players[seat.index()].clone(), now);
@@ -349,6 +377,19 @@ impl State {
         }
     }
 
+    fn change_settings(&mut self, change: impl FnOnce(&mut GameSettings)) {
+        let mut settings = self
+            .view
+            .as_ref()
+            .map_or(self.prefs.settings, |view| view.settings);
+        change(&mut settings);
+        self.prefs.settings = settings;
+        self.persist();
+        if self.view.is_some() {
+            self.command(Action::SetSettings(settings));
+        }
+    }
+
     fn begin_edit(&mut self, field: Field) {
         self.edit = Some(field);
         self.text = match field {
@@ -391,11 +432,11 @@ impl State {
         self.connection = match action {
             Click::Join => Some(net::connect(join, prefs.players[0].clone())),
             #[cfg(not(target_arch = "wasm32"))]
-            Click::Lan => Some(net::create_lan(prefs.difficulty, prefs.players[0].clone())),
+            Click::Lan => Some(net::create_lan(prefs.settings, prefs.players[0].clone())),
             #[cfg(not(target_arch = "wasm32"))]
             Click::Remote => Some(net::create_remote(
                 prefs.remote,
-                prefs.difficulty,
+                prefs.settings,
                 prefs.players[0].clone(),
             )),
             _ => None,
@@ -414,7 +455,14 @@ impl State {
     }
 }
 
-fn setup(mut commands: Commands, mut fonts: ResMut<Assets<Font>>) {
+fn setup(mut commands: Commands, mut fonts: ResMut<Assets<Font>>, mut state: ResMut<State>) {
+    #[cfg(all(target_os = "ios", target_abi = "sim"))]
+    if std::env::args().any(|arg| arg == "--qa-layout") {
+        state.prefs.settings.format = Format::Rounds;
+        state.select(Click::Shared);
+        state.command(Action::StartTurn);
+    }
+    let _ = &mut state;
     let bytes = include_bytes!("../../../assets/NotoSans-Regular.ttf").to_vec();
     let font = fonts.add(Font::from_bytes(bytes));
     commands.insert_resource(UiFont(font));
@@ -621,11 +669,21 @@ fn timer(state: Res<State>, timers: Query<&mut Text, With<TimeText>>) {
     }
 }
 
+fn layout(window: Single<&Window, With<PrimaryWindow>>, mut state: ResMut<State>) {
+    let wide = window.width() >= 680.0 && window.width() > window.height();
+    if state.wide != wide {
+        state.wide = wide;
+        state.dirty = true;
+    }
+}
+
 fn scroll(
     mut wheel: MessageReader<MouseWheel>,
+    mut touches: MessageReader<TouchInput>,
+    mut finger: Local<Option<(u64, f32)>>,
     scroller: Query<&mut ScrollPosition, With<Scroller>>,
 ) {
-    let movement: f32 = wheel
+    let mut movement: f32 = wheel
         .read()
         .map(|event| {
             event.y
@@ -636,6 +694,25 @@ fn scroll(
                 }
         })
         .sum();
+    for touch in touches.read() {
+        match touch.phase {
+            TouchPhase::Started if finger.is_none() => *finger = Some((touch.id, touch.position.y)),
+            TouchPhase::Moved => {
+                if let Some((id, y)) = finger.as_mut()
+                    && *id == touch.id
+                {
+                    movement += touch.position.y - *y;
+                    *y = touch.position.y;
+                }
+            }
+            TouchPhase::Ended | TouchPhase::Canceled
+                if finger.is_some_and(|(id, _)| id == touch.id) =>
+            {
+                *finger = None
+            }
+            _ => {}
+        }
+    }
     if movement != 0.0 {
         for mut position in scroller {
             position.0.y = (position.0.y - movement).max(0.0);
@@ -674,10 +751,15 @@ fn rebuild(
             parent
                 .spawn(Node {
                     width: percent(100),
-                    max_width: px(500),
+                    max_width: px(if state.wide { 930 } else { 620 }),
                     flex_direction: FlexDirection::Column,
                     flex_shrink: 0.0,
-                    padding: UiRect::axes(px(22), px(29)),
+                    padding: UiRect {
+                        left: px(if state.wide { 32 } else { 22 }),
+                        right: px(if state.wide { 32 } else { 22 }),
+                        top: px(if cfg!(target_os = "ios") { 46 } else { 29 }),
+                        bottom: px(28),
+                    },
                     row_gap: px(12),
                     ..default()
                 })
@@ -801,11 +883,11 @@ fn draw_page(parent: &mut ChildSpawnerCommands, font: &Handle<Font>, state: &Sta
             title(parent, font, "Игры на двоих");
             panel(parent, CARD, |child| {
                 text(child, font, "Угадай слово", 35.0, WHITE);
-                text(child, font, "2 игрока · 10 слов", 18.0, MINT);
+                text(child, font, "2 игрока · 2 режима", 18.0, MINT);
                 text(
                     child,
                     font,
-                    "Объясняйте слова по очереди. Победит тот, у кого меньше пасов.",
+                    "Объясняйте слова по очереди или целыми раундами.",
                     19.0,
                     WHITE,
                 );
@@ -823,11 +905,17 @@ fn draw_page(parent: &mut ChildSpawnerCommands, font: &Handle<Font>, state: &Sta
             if !state.browser {
                 button(parent, font, "Профили", Click::Page(Page::Profiles), false);
             }
+            button(
+                parent,
+                font,
+                "История игр",
+                Click::Page(Page::History),
+                false,
+            );
         }
         Page::Setup => {
             title(parent, font, "Угадай слово");
-            body(parent, font, "Сложность · время на слово");
-            difficulties(parent, font, state.prefs.difficulty);
+            settings_controls(parent, font, state.prefs.settings);
             panel(parent, WHITE, |child| {
                 body(
                     child,
@@ -915,6 +1003,7 @@ fn draw_page(parent: &mut ChildSpawnerCommands, font: &Handle<Font>, state: &Sta
             });
             button(parent, font, "Готово", Click::Page(Page::Setup), false);
         }
+        Page::History => draw_history(parent, font, state),
         Page::Join => {
             title(parent, font, "Войти в комнату");
             if !state.browser {
@@ -962,6 +1051,14 @@ fn draw_page(parent: &mut ChildSpawnerCommands, font: &Handle<Font>, state: &Sta
             }
             if !state.browser {
                 button(parent, font, "Назад", Click::Page(Page::Setup), false);
+            } else {
+                button(
+                    parent,
+                    font,
+                    "История игр",
+                    Click::Page(Page::History),
+                    false,
+                );
             }
         }
         Page::Remote => {
@@ -1004,18 +1101,140 @@ fn draw_page(parent: &mut ChildSpawnerCommands, font: &Handle<Font>, state: &Sta
     }
 }
 
-fn difficulties(parent: &mut ChildSpawnerCommands, font: &Handle<Font>, selected: Difficulty) {
+fn format_label(format: Format) -> &'static str {
+    match format {
+        Format::Alternating => "По очереди",
+        Format::Rounds => "Раунды",
+    }
+}
+
+fn settings_controls(
+    parent: &mut ChildSpawnerCommands,
+    font: &Handle<Font>,
+    settings: GameSettings,
+) {
     row(parent, |child| {
-        for option in Difficulty::ALL {
+        for format in [Format::Alternating, Format::Rounds] {
             button(
                 child,
                 font,
-                &format!("{} с", option.seconds()),
-                Click::Difficulty(option),
-                selected == option,
+                format_label(format),
+                Click::Format(format),
+                settings.format == format,
             );
         }
     });
+    if settings.format == Format::Rounds {
+        body(parent, font, "Слов в раунде");
+        row(parent, |child| {
+            for size in ROUND_SIZES {
+                button(
+                    child,
+                    font,
+                    &size.to_string(),
+                    Click::RoundSize(size),
+                    settings.word_count() == usize::from(size),
+                );
+            }
+        });
+    }
+    body(
+        parent,
+        font,
+        if settings.format == Format::Rounds {
+            "Сложность · время на раунд"
+        } else {
+            "Сложность · время на слово"
+        },
+    );
+    row(parent, |child| {
+        for option in Difficulty::ALL {
+            let mut preview = settings;
+            preview.difficulty = option;
+            button(
+                child,
+                font,
+                &format!("{} с", preview.seconds()),
+                Click::Difficulty(option),
+                settings.difficulty == option,
+            );
+        }
+    });
+}
+
+fn draw_history(parent: &mut ChildSpawnerCommands, font: &Handle<Font>, state: &State) {
+    title(parent, font, "История игр");
+    button(parent, font, "К списку игр", Click::Page(Page::Home), false);
+    let pages = state.history.page_count();
+    if pages == 0 {
+        body(parent, font, "Здесь появятся результаты сыгранных партий.");
+        return;
+    }
+    let page = state.history_page.min(pages - 1);
+    if pages > 1 {
+        row(parent, |child| {
+            if page > 0 {
+                button(child, font, "Новее", Click::HistoryPage(page - 1), false);
+            }
+            if page + 1 < pages {
+                button(child, font, "Старее", Click::HistoryPage(page + 1), false);
+            }
+        });
+        body(parent, font, format!("Страница {} из {pages}", page + 1));
+    }
+    for record in state.history.page(page) {
+        panel(parent, WHITE, |child| {
+            text(
+                child,
+                font,
+                format!(
+                    "{} · {}",
+                    record.title(),
+                    format_label(record.settings.format)
+                ),
+                22.0,
+                INK,
+            );
+            body(child, font, record.date());
+            body(child, font, record.settings_label());
+            let difficulty = match record.settings.difficulty {
+                Difficulty::Easy => "Легко",
+                Difficulty::Normal => "Обычно",
+                Difficulty::Hard => "Сложно",
+            };
+            body(
+                child,
+                font,
+                if record.settings.format == Format::Rounds {
+                    format!("{difficulty} · Сыграно раундов: {}", record.rounds)
+                } else {
+                    difficulty.to_owned()
+                },
+            );
+            for seat in Seat::ALL {
+                let i = seat.index();
+                text(
+                    child,
+                    font,
+                    format!(
+                        "{} · отгадано {} · пасов {}",
+                        record.players[i].name, record.guesses[i], record.passes[i]
+                    ),
+                    17.0,
+                    INK,
+                );
+            }
+            let status = match record.phase {
+                Phase::Finished => record
+                    .winner
+                    .map(|winner| format!("Победитель — {}", record.players[winner.index()].name))
+                    .unwrap_or_else(|| "Ничья".into()),
+                Phase::Interrupted => "Матч прерван".into(),
+                _ => "Промежуточный итог".into(),
+            };
+            body(child, font, status);
+        });
+    }
 }
 
 fn draw_match(
@@ -1024,6 +1243,7 @@ fn draw_match(
     state: &State,
     view: &Snapshot,
 ) {
+    let rounds = view.settings.format == Format::Rounds;
     if view.phase == Phase::Lobby {
         title(
             parent,
@@ -1092,7 +1312,7 @@ fn draw_match(
             }
         }
         if view.seat == Seat::Host {
-            difficulties(parent, font, view.difficulty);
+            settings_controls(parent, font, view.settings);
             if view.online == [true; 2] && voice_ready(view) {
                 button(
                     parent,
@@ -1106,9 +1326,62 @@ fn draw_match(
             body(
                 parent,
                 font,
-                format!("{} с на слово", view.difficulty.seconds()),
+                format!(
+                    "{} · {} слов · {} с {}",
+                    format_label(view.settings.format),
+                    view.settings.word_count(),
+                    view.settings.seconds(),
+                    if rounds {
+                        "на раунд"
+                    } else {
+                        "на слово"
+                    }
+                ),
             );
         }
+    } else if view.phase == Phase::RoundEnd {
+        title(parent, font, &format!("Итог раунда {}", view.round));
+        body(
+            parent,
+            font,
+            format!(
+                "{} · отгадано {} из {}",
+                name(view, view.active.other()),
+                view.round_guesses,
+                view.settings.word_count()
+            ),
+        );
+        for seat in Seat::ALL {
+            panel(parent, WHITE, |child| {
+                text(
+                    child,
+                    font,
+                    format!(
+                        "{} · всего отгадано {}",
+                        name(view, seat),
+                        view.guesses[seat.index()]
+                    ),
+                    21.0,
+                    INK,
+                );
+            });
+        }
+        if view.online == [true; 2] && voice_ready(view) {
+            button(
+                parent,
+                font,
+                "Следующий раунд",
+                Click::Match(Action::NextRound),
+                true,
+            );
+        }
+        button(
+            parent,
+            font,
+            "Завершить матч",
+            Click::Match(Action::FinishMatch),
+            false,
+        );
     } else if view.phase == Phase::Finished {
         title(
             parent,
@@ -1123,7 +1396,15 @@ fn draw_match(
                 text(
                     child,
                     font,
-                    format!("{} · пасов {}", name(view, seat), view.passes[seat.index()]),
+                    if rounds {
+                        format!(
+                            "{} · отгадано {}",
+                            name(view, seat),
+                            view.guesses[seat.index()]
+                        )
+                    } else {
+                        format!("{} · пасов {}", name(view, seat), view.passes[seat.index()])
+                    },
                     21.0,
                     INK,
                 )
@@ -1146,125 +1427,46 @@ fn draw_match(
         body(
             parent,
             font,
-            format!("Ход {} из {}", view.turn + 1, TURN_COUNT),
-        );
-        panel(parent, CARD, |child| {
-            text(
-                child,
-                font,
-                format!("{} · объясняет", name(view, view.active)),
-                21.0,
-                MINT,
-            );
-            if matches!(view.phase, Phase::Playing | Phase::Paused) {
-                child.spawn((
-                    Text::new(state.seconds().to_string()),
-                    TextFont {
-                        font: font.clone().into(),
-                        font_size: FontSize::Px(56.0),
-                        ..default()
-                    },
-                    TextColor(WHITE),
-                    TimeText,
-                ));
-            }
-            let value = if let Some(word) = &view.word {
-                word.to_uppercase()
-            } else if view.phase == Phase::Playing {
-                format!("{}…", view.initials[view.turn])
-            } else if view.phase == Phase::Paused {
-                "Пауза".into()
-            } else if view.mode == Mode::Shared {
-                format!("Передайте телефон игроку «{}»", name(view, view.active))
+            if rounds {
+                format!(
+                    "Раунд {} · слово {} из {}",
+                    view.round,
+                    view.turn + 1,
+                    view.settings.word_count()
+                )
             } else {
-                "Подготовка к ходу".into()
-            };
-            text(
-                child,
-                font,
-                value,
-                if view.phase == Phase::Playing {
-                    37.0
-                } else {
-                    24.0
-                },
-                WHITE,
-            );
-            if view.phase == Phase::Playing {
-                text(
-                    child,
-                    font,
-                    if view.seat == view.active {
-                        "Объясни своими словами"
-                    } else {
-                        "Скажи ответ вслух"
-                    },
-                    18.0,
-                    WHITE,
-                );
-            }
-        });
-        for (chunk, initials) in view.initials.chunks(5).enumerate() {
-            row(parent, |child| {
-                for (column, letter) in initials.iter().enumerate() {
-                    let index = chunk * 5 + column;
-                    let color = match view.outcomes.get(index) {
-                        Some(Outcome::Guessed) => MINT,
-                        Some(Outcome::Passed | Outcome::TimedOut) => CORAL,
-                        None if index == view.turn => AVATARS[0],
-                        None => WHITE,
-                    };
-                    child
-                        .spawn((
-                            Node {
-                                width: px(48),
-                                height: px(46),
-                                align_items: AlignItems::Center,
-                                justify_content: JustifyContent::Center,
-                                border_radius: BorderRadius::all(px(11)),
-                                ..default()
-                            },
-                            BackgroundColor(color),
-                        ))
-                        .with_children(|child| text(child, font, letter.to_string(), 23.0, INK));
-                }
-            });
-        }
-        if view.phase == Phase::Paused {
-            body(
-                parent,
-                font,
-                match view.pause {
-                    Some(PauseReason::Voice) => "Голосовая связь прервалась",
-                    Some(PauseReason::Background) => {
-                        "Ход остановлен, пока приложение было свёрнуто"
+                format!("Ход {} из {}", view.turn + 1, view.settings.word_count())
+            },
+        );
+        if state.wide {
+            parent
+                .spawn(Node {
+                    column_gap: px(22),
+                    align_items: AlignItems::FlexStart,
+                    ..default()
+                })
+                .with_children(|top| {
+                    for (main_side, grow) in [(true, 1.2), (false, 1.0)] {
+                        top.spawn(Node {
+                            flex_direction: FlexDirection::Column,
+                            flex_basis: px(0),
+                            flex_grow: grow,
+                            row_gap: px(12),
+                            min_width: px(0),
+                            ..default()
+                        })
+                        .with_children(|column| {
+                            if main_side {
+                                draw_word(column, font, state, view);
+                            } else {
+                                draw_turn_controls(column, font, view);
+                            }
+                        });
                     }
-                    _ => "Ждём восстановления соединения",
-                },
-            );
-        }
-        if view.seat == view.active {
-            match view.phase {
-                Phase::Ready if view.online == [true; 2] && voice_ready(view) => button(
-                    parent,
-                    font,
-                    "Начать мой ход",
-                    Click::Match(Action::StartTurn),
-                    true,
-                ),
-                Phase::Paused if view.online == [true; 2] && voice_ready(view) => button(
-                    parent,
-                    font,
-                    "Продолжить ход",
-                    Click::Match(Action::ResumeTurn),
-                    true,
-                ),
-                Phase::Playing => row(parent, |child| {
-                    button(child, font, "Пас", Click::Match(Action::Pass), false);
-                    button(child, font, "Угадано", Click::Match(Action::Guessed), true);
-                }),
-                _ => {}
-            }
+                });
+        } else {
+            draw_word(parent, font, state, view);
+            draw_turn_controls(parent, font, view);
         }
     }
     if view.mode == Mode::Remote && view.online == [true; 2] && view.phase != Phase::Interrupted {
@@ -1298,7 +1500,10 @@ fn draw_match(
                         false,
                     );
                 }
-                if matches!(view.phase, Phase::Lobby | Phase::Paused | Phase::Ready) {
+                if matches!(
+                    view.phase,
+                    Phase::Lobby | Phase::Paused | Phase::Ready | Phase::RoundEnd
+                ) {
                     button(
                         child,
                         font,
@@ -1327,6 +1532,147 @@ fn draw_match(
         Click::Back,
         false,
     );
+}
+
+fn draw_word(
+    parent: &mut ChildSpawnerCommands,
+    font: &Handle<Font>,
+    state: &State,
+    view: &Snapshot,
+) {
+    let rounds = view.settings.format == Format::Rounds;
+    panel(parent, CARD, |child| {
+        text(
+            child,
+            font,
+            format!("{} · объясняет", name(view, view.active)),
+            21.0,
+            MINT,
+        );
+        if matches!(view.phase, Phase::Playing | Phase::Paused) {
+            child.spawn((
+                Text::new(state.seconds().to_string()),
+                TextFont {
+                    font: font.clone().into(),
+                    font_size: FontSize::Px(56.0),
+                    ..default()
+                },
+                TextColor(WHITE),
+                TimeText,
+            ));
+        }
+        let value = if let Some(word) = &view.word {
+            word.to_uppercase()
+        } else if view.phase == Phase::Playing {
+            format!("{}…", view.initials[view.turn])
+        } else if view.phase == Phase::Paused {
+            "Пауза".into()
+        } else if view.mode == Mode::Shared {
+            format!("Передайте телефон игроку «{}»", name(view, view.active))
+        } else {
+            if rounds {
+                "Подготовка к раунду".into()
+            } else {
+                "Подготовка к ходу".into()
+            }
+        };
+        text(
+            child,
+            font,
+            value,
+            if view.phase == Phase::Playing {
+                37.0
+            } else {
+                24.0
+            },
+            WHITE,
+        );
+        if view.phase == Phase::Playing {
+            text(
+                child,
+                font,
+                if view.seat == view.active {
+                    "Объясни своими словами"
+                } else {
+                    "Скажи ответ вслух"
+                },
+                18.0,
+                WHITE,
+            );
+        }
+    });
+}
+
+fn draw_turn_controls(parent: &mut ChildSpawnerCommands, font: &Handle<Font>, view: &Snapshot) {
+    let rounds = view.settings.format == Format::Rounds;
+    for (chunk, initials) in view.initials.chunks(5).enumerate() {
+        row(parent, |child| {
+            for (column, letter) in initials.iter().enumerate() {
+                let index = chunk * 5 + column;
+                let color = match view.outcomes.get(index) {
+                    Some(Outcome::Guessed) => MINT,
+                    Some(Outcome::Passed | Outcome::TimedOut) => CORAL,
+                    None if index == view.turn => AVATARS[0],
+                    None => WHITE,
+                };
+                child
+                    .spawn((
+                        Node {
+                            width: px(44),
+                            height: px(44),
+                            align_items: AlignItems::Center,
+                            justify_content: JustifyContent::Center,
+                            border_radius: BorderRadius::all(px(11)),
+                            ..default()
+                        },
+                        BackgroundColor(color),
+                    ))
+                    .with_children(|child| text(child, font, letter.to_string(), 23.0, INK));
+            }
+        });
+    }
+    if view.phase == Phase::Paused {
+        body(
+            parent,
+            font,
+            match view.pause {
+                Some(PauseReason::Voice) => "Голосовая связь прервалась",
+                Some(PauseReason::Background) => "Ход остановлен, пока приложение было свёрнуто",
+                _ => "Ждём восстановления соединения",
+            },
+        );
+    }
+    if view.seat == view.active {
+        match view.phase {
+            Phase::Ready if view.online == [true; 2] && voice_ready(view) => button(
+                parent,
+                font,
+                if rounds {
+                    "Начать раунд"
+                } else {
+                    "Начать мой ход"
+                },
+                Click::Match(Action::StartTurn),
+                true,
+            ),
+            Phase::Paused if view.online == [true; 2] && voice_ready(view) => button(
+                parent,
+                font,
+                if rounds {
+                    "Продолжить раунд"
+                } else {
+                    "Продолжить ход"
+                },
+                Click::Match(Action::ResumeTurn),
+                true,
+            ),
+            Phase::Playing => row(parent, |child| {
+                button(child, font, "Пас", Click::Match(Action::Pass), false);
+                button(child, font, "Угадано", Click::Match(Action::Guessed), true);
+            }),
+            _ => {}
+        }
+    }
 }
 
 fn voice_ready(view: &Snapshot) -> bool {

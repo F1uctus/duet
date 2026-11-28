@@ -127,6 +127,7 @@ impl RoomData {
 struct Inner {
     mode: Mode,
     origin: Instant,
+    epoch_ms: u64,
     rooms: Mutex<HashMap<String, Arc<Room>>>,
     ice: IceConfig,
 }
@@ -139,16 +140,21 @@ impl Hub {
         Self(Arc::new(Inner {
             mode,
             origin: Instant::now(),
+            epoch_ms: SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_millis() as u64,
             rooms: Mutex::default(),
             ice,
         }))
     }
 
     fn now(&self) -> u64 {
-        self.0.origin.elapsed().as_millis() as u64
+        self.0.epoch_ms + self.0.origin.elapsed().as_millis() as u64
     }
 
-    pub fn create(&self, difficulty: Difficulty) -> Option<RoomInvite> {
+    pub fn create(&self, settings: impl Into<GameSettings>) -> Option<RoomInvite> {
+        let settings = settings.into();
         let mut rooms = self.0.rooms.lock().unwrap();
         if rooms.len() >= 128 {
             return None;
@@ -163,7 +169,8 @@ impl Hub {
             invite.room.clone(),
             Arc::new(Room {
                 data: Mutex::new(RoomData {
-                    game: WordGame::new(self.0.mode, difficulty, rand::random()),
+                    game: WordGame::new(self.0.mode, settings, rand::random())
+                        .with_identity(invite.room.clone()),
                     invites: [Some(invite.host.clone()), Some(invite.guest.clone())],
                     players: [None, None],
                     created: now,
@@ -391,10 +398,10 @@ async fn create_room(
     if state.hub.0.mode != Mode::Remote || !allowed(&headers, &state.origin) {
         return StatusCode::FORBIDDEN.into_response();
     }
-    if body.version != VERSION {
+    if body.version != VERSION || !body.settings.is_valid() {
         return StatusCode::BAD_REQUEST.into_response();
     }
-    match state.hub.create(body.difficulty) {
+    match state.hub.create(body.settings) {
         Some(invite) => ([(header::CACHE_CONTROL, "no-store")], Json(invite)).into_response(),
         None => StatusCode::SERVICE_UNAVAILABLE.into_response(),
     }
@@ -596,6 +603,7 @@ mod tests {
             id: 1,
             match_id: 0,
             turn: 0,
+            round: 0,
             action: Action::StartMatch,
         };
         assert!(host.handle(ClientMessage::Command { command: start }));
@@ -604,6 +612,7 @@ mod tests {
             id: 2,
             match_id: waiting.match_id,
             turn: 0,
+            round: waiting.round,
             action: Action::StartTurn,
         };
         let active = if waiting.active == Seat::Host {

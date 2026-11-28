@@ -1,16 +1,18 @@
+mod history;
 mod net;
 mod platform;
 mod ui;
 
 use bevy::{prelude::*, window::WindowResolution};
-use duet_protocol::{Difficulty, Profile};
+use duet_protocol::{GameSettings, Profile};
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(default)]
 struct Preferences {
     players: [Profile; 2],
-    difficulty: Difficulty,
+    #[serde(flatten)]
+    settings: GameSettings,
     remote: String,
 }
 
@@ -18,7 +20,7 @@ impl Default for Preferences {
     fn default() -> Self {
         Self {
             players: [Profile::new("", 0), Profile::new("", 1)],
-            difficulty: Difficulty::default(),
+            settings: GameSettings::default(),
             remote: option_env!("DUET_REMOTE_ORIGIN").unwrap_or_default().into(),
         }
     }
@@ -37,7 +39,14 @@ pub fn main() {
         window.fit_canvas_to_parent = true;
         window.prevent_default_event_handling = true;
     }
-    #[cfg(any(target_os = "ios", target_os = "android"))]
+    #[cfg(target_os = "ios")]
+    {
+        use bevy::window::{MonitorSelection, WindowMode};
+        // This leaves Winit's UIKit window size unset so UIKit supplies the
+        // bounds and can resize the render surface in an iPad window.
+        window.mode = WindowMode::BorderlessFullscreen(MonitorSelection::Primary);
+    }
+    #[cfg(target_os = "android")]
     {
         window.resizable = false;
     }

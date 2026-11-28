@@ -8,3 +8,5 @@
 *.apk
 .gradle/
 DerivedData/
+/mobile/ios/qa/Rust.xcconfig
+/mobile/ios/qa/DuetLayout.xcodeproj/

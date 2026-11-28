@@ -12,7 +12,10 @@ pub trait GameRules {
 pub struct WordGame {
     rng: SmallRng,
     mode: Mode,
-    difficulty: Difficulty,
+    settings: GameSettings,
+    identity: String,
+    played_at: u64,
+    match_key: String,
     profiles: [Option<Profile>; 2],
     online: [bool; 2],
     lost_at: [Option<u64>; 2],
@@ -24,7 +27,11 @@ pub struct WordGame {
     active: Seat,
     words: Vec<&'static str>,
     outcomes: Vec<Outcome>,
-    passes: [u8; 2],
+    passes: [u32; 2],
+    guesses: [u32; 2],
+    round: u32,
+    completed_rounds: u32,
+    round_guesses: u8,
     deadline: u64,
     remaining_ms: u64,
     match_id: u64,
@@ -33,7 +40,8 @@ pub struct WordGame {
 }
 
 impl WordGame {
-    pub fn new(mode: Mode, difficulty: Difficulty, seed: u64) -> Self {
+    pub fn new(mode: Mode, settings: impl Into<GameSettings>, seed: u64) -> Self {
+        let settings = settings.into();
         let first = if seed & 1 == 0 {
             Seat::Host
         } else {
@@ -42,7 +50,14 @@ impl WordGame {
         Self {
             rng: SmallRng::seed_from_u64(seed),
             mode,
-            difficulty,
+            settings: if settings.is_valid() {
+                settings
+            } else {
+                GameSettings::from(settings.difficulty)
+            },
+            identity: String::new(),
+            played_at: 0,
+            match_key: String::new(),
             first,
             active: first,
             profiles: [None, None],
@@ -55,12 +70,21 @@ impl WordGame {
             words: vec![],
             outcomes: vec![],
             passes: [0; 2],
+            guesses: [0; 2],
+            round: 0,
+            completed_rounds: 0,
+            round_guesses: 0,
             deadline: 0,
             remaining_ms: 0,
             match_id: 0,
             revision: 0,
             recent_commands: std::array::from_fn(|_| VecDeque::with_capacity(32)),
         }
+    }
+
+    pub fn with_identity(mut self, identity: String) -> Self {
+        self.identity = identity;
+        self
     }
 
     pub fn command_floor(&self, seat: Seat) -> u64 {
@@ -127,30 +151,63 @@ impl WordGame {
         self.online == [true; 2] && self.voice_ready()
     }
 
-    fn new_match(&mut self) {
+    fn new_match(&mut self, now_ms: u64) {
         if self.match_id > 0 {
             self.first = self.first.other();
         }
         self.match_id += 1;
+        self.played_at = now_ms / 1000;
+        self.match_key = format!("{}-{}", self.identity, self.match_id);
         self.active = self.first;
-        let mut dictionary: Vec<_> = include_str!("../words.txt").lines().collect();
-        dictionary.shuffle(&mut self.rng);
-        dictionary.truncate(TURN_COUNT);
-        self.words = dictionary;
-        self.outcomes.clear();
+        self.round = 1;
+        self.completed_rounds = 0;
+        self.guesses = [0; 2];
         self.passes = [0; 2];
+        self.deal_words();
+    }
+
+    fn is_rounds(&self) -> bool {
+        self.settings.format == Format::Rounds
+    }
+
+    fn deal_words(&mut self) {
+        let mut available: Vec<_> = include_str!("../words.txt")
+            .lines()
+            .filter(|word| !self.words.contains(word))
+            .collect();
+        let count = self.settings.word_count();
+        let (words, _) = available.partial_shuffle(&mut self.rng, count);
+        self.words = words.to_vec();
+        self.outcomes.clear();
+        self.round_guesses = 0;
         self.remaining_ms = 0;
         self.phase = Phase::Ready;
         self.pause = None;
     }
 
+    fn finish_round(&mut self) {
+        self.completed_rounds += 1;
+        self.phase = Phase::RoundEnd;
+        self.pause = None;
+        self.remaining_ms = 0;
+    }
+
     fn finish_turn(&mut self, outcome: Outcome) {
-        if outcome != Outcome::Guessed {
+        if outcome == Outcome::Guessed {
+            self.guesses[self.active.other().index()] += 1;
+            self.round_guesses += 1;
+        } else {
             self.passes[self.active.index()] += 1;
         }
         self.outcomes.push(outcome);
+        if self.is_rounds() {
+            if self.outcomes.len() == self.words.len() {
+                self.finish_round();
+            }
+            return;
+        }
         self.active = self.active.other();
-        self.phase = if self.outcomes.len() == TURN_COUNT {
+        self.phase = if self.outcomes.len() == self.words.len() {
             Phase::Finished
         } else {
             Phase::Ready
@@ -164,16 +221,28 @@ impl WordGame {
         let active = seat == self.active;
         match action {
             Action::StartMatch if host && self.phase == Phase::Lobby && self.ready() => {
-                self.new_match()
+                self.new_match(now)
             }
             Action::Rematch if host && self.phase == Phase::Finished && self.ready() => {
-                self.new_match()
+                self.new_match(now)
             }
-            Action::SetDifficulty(difficulty) if host && self.phase == Phase::Lobby => {
-                self.difficulty = difficulty
+            Action::SetSettings(settings)
+                if host && self.phase == Phase::Lobby && settings.is_valid() =>
+            {
+                self.settings = settings;
+            }
+            Action::NextRound
+                if self.is_rounds() && self.phase == Phase::RoundEnd && self.ready() =>
+            {
+                self.round += 1;
+                self.active = self.active.other();
+                self.deal_words();
+            }
+            Action::FinishMatch if self.is_rounds() && self.phase == Phase::RoundEnd => {
+                self.phase = Phase::Finished;
             }
             Action::StartTurn if active && self.phase == Phase::Ready && self.ready() => {
-                self.deadline = now + self.difficulty.seconds() * 1000;
+                self.deadline = now + self.settings.seconds() * 1000;
                 self.phase = Phase::Playing;
             }
             Action::ResumeTurn if active && self.phase == Phase::Paused && self.ready() => {
@@ -213,16 +282,22 @@ impl GameRules for WordGame {
 
     fn tick(&mut self, now: u64) -> bool {
         if self.phase == Phase::Playing && now >= self.deadline {
-            self.finish_turn(Outcome::TimedOut);
+            if self.is_rounds() {
+                self.finish_round();
+            } else {
+                self.finish_turn(Outcome::TimedOut);
+            }
             self.revision += 1;
             return true;
         }
-        if matches!(self.phase, Phase::Playing | Phase::Ready | Phase::Paused)
-            && self
-                .lost_at
-                .iter()
-                .flatten()
-                .any(|since| now.saturating_sub(*since) >= RECONNECT_MS)
+        if matches!(
+            self.phase,
+            Phase::Playing | Phase::Ready | Phase::Paused | Phase::RoundEnd
+        ) && self
+            .lost_at
+            .iter()
+            .flatten()
+            .any(|since| now.saturating_sub(*since) >= RECONNECT_MS)
         {
             self.phase = Phase::Interrupted;
             self.pause = None;
@@ -245,7 +320,9 @@ impl GameRules for WordGame {
                 .is_some_and(|(_, applied)| *applied);
         }
         let room_action = matches!(command.action, Action::Voice(_));
-        let current = command.match_id == self.match_id && command.turn == self.outcomes.len();
+        let current = command.match_id == self.match_id
+            && command.round == self.round
+            && command.turn == self.outcomes.len();
         let applied =
             self.online[index] && (room_action || current) && self.apply(seat, command.action, now);
         if self.recent_commands[index].len() == 32 {
@@ -257,10 +334,15 @@ impl GameRules for WordGame {
 
     fn view(&self, seat: Seat, now: u64) -> Snapshot {
         let turn = self.outcomes.len();
-        let winner = if self.phase == Phase::Finished {
-            match self.passes[0].cmp(&self.passes[1]) {
-                std::cmp::Ordering::Less => Some(Seat::Host),
-                std::cmp::Ordering::Greater => Some(Seat::Guest),
+        let winner = if matches!(self.phase, Phase::RoundEnd | Phase::Finished) {
+            let order = if self.is_rounds() {
+                self.guesses[0].cmp(&self.guesses[1])
+            } else {
+                self.passes[1].cmp(&self.passes[0])
+            };
+            match order {
+                std::cmp::Ordering::Greater => Some(Seat::Host),
+                std::cmp::Ordering::Less => Some(Seat::Guest),
                 std::cmp::Ordering::Equal => None,
             }
         } else {
@@ -270,13 +352,19 @@ impl GameRules for WordGame {
             match_id: self.match_id,
             revision: self.revision,
             mode: self.mode,
-            difficulty: self.difficulty,
+            settings: self.settings,
+            played_at: self.played_at,
+            match_key: self.match_key.clone(),
             phase: self.phase,
             seat,
             active: self.active,
             profiles: self.profiles.clone(),
             online: self.online,
             turn,
+            round: self.round,
+            completed_rounds: self.completed_rounds,
+            round_guesses: self.round_guesses,
+            guesses: self.guesses,
             initials: self
                 .words
                 .iter()

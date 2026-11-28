@@ -1,6 +1,11 @@
 name: Build unsigned iOS IPA
 on:
   workflow_dispatch:
+    inputs:
+      ipad_layout:
+        description: Capture iPad portrait and landscape screenshots
+        type: boolean
+        default: true
 permissions:
   contents: read
 jobs:
@@ -33,6 +38,22 @@ jobs:
           restore-keys: ios-rust-1.99-${{ runner.arch }}-
       - name: Package
         run: ./scripts/build-ios.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: duet-ios-unsigned
+          path: dist/duet-ios-unsigned.ipa
+          if-no-files-found: error
+      - name: Capture iPad layout
+        if: inputs.ipad_layout
+        run: |
+          rustup target add aarch64-apple-ios-sim
+          ./scripts/check-ipad-layout.sh
+      - uses: actions/upload-artifact@v4
+        if: always() && inputs.ipad_layout
+        with:
+          name: duet-ipad-layout
+          path: dist/ipad-layout/
+          if-no-files-found: ignore
       - uses: actions/cache/save@v4
         if: always() && steps.rust-cache.outputs.cache-hit != 'true'
         with:
@@ -40,8 +61,3 @@ jobs:
             ~/.cargo/registry
             target
           key: ios-rust-1.99-${{ runner.arch }}-${{ hashFiles('Cargo.lock') }}
-      - uses: actions/upload-artifact@v4
-        with:
-          name: duet-ios-unsigned
-          path: dist/duet-ios-unsigned.ipa
-          if-no-files-found: error

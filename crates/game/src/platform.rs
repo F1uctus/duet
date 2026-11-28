@@ -1,4 +1,4 @@
-use crate::Preferences;
+use crate::{Preferences, history::History};
 use std::sync::Mutex;
 
 pub enum Event {
@@ -47,19 +47,58 @@ pub fn load() -> Preferences {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+fn save_data(name: &str, data: &impl serde::Serialize) -> anyhow::Result<()> {
+    use std::io::Write;
+    let dir = data_dir().ok_or_else(|| anyhow::anyhow!("Каталог настроек недоступен"))?;
+    std::fs::create_dir_all(&dir)?;
+    let temp = dir.join(format!("{name}.new"));
+    let mut file = std::fs::File::create(&temp)?;
+    file.write_all(&serde_json::to_vec(data)?)?;
+    file.sync_all()?;
+    std::fs::rename(temp, dir.join(name))?;
+    Ok(())
+}
+
 pub fn save(_preferences: &Preferences) -> anyhow::Result<()> {
     #[cfg(not(target_arch = "wasm32"))]
-    {
-        use std::io::Write;
-        let dir = data_dir().ok_or_else(|| anyhow::anyhow!("Каталог настроек недоступен"))?;
-        std::fs::create_dir_all(&dir)?;
-        let temp = dir.join("profiles.new");
-        let mut file = std::fs::File::create(&temp)?;
-        file.write_all(&serde_json::to_vec(_preferences)?)?;
-        file.sync_all()?;
-        std::fs::rename(temp, dir.join("profiles.json"))?;
-    }
+    return save_data("profiles.json", _preferences);
+    #[cfg(target_arch = "wasm32")]
     Ok(())
+}
+
+pub fn load_history() -> History {
+    #[cfg(not(target_arch = "wasm32"))]
+    let bytes = data_dir().and_then(|dir| std::fs::read(dir.join("history.json")).ok());
+    #[cfg(target_arch = "wasm32")]
+    let bytes = web_sys::window()
+        .and_then(|window| window.local_storage().ok().flatten())
+        .and_then(|store| store.get_item("duet.history").ok().flatten())
+        .map(String::into_bytes);
+    bytes
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .unwrap_or_default()
+}
+
+pub fn save_history(history: &History) -> anyhow::Result<()> {
+    #[cfg(not(target_arch = "wasm32"))]
+    return save_data("history.json", history);
+    #[cfg(target_arch = "wasm32")]
+    {
+        let storage = web_sys::window()
+            .and_then(|window| window.local_storage().ok().flatten())
+            .ok_or_else(|| anyhow::anyhow!("Хранилище браузера недоступно"))?;
+        storage
+            .set_item("duet.history", &serde_json::to_string(history)?)
+            .map_err(|_| anyhow::anyhow!("Хранилище браузера недоступно или заполнено"))
+    }
+}
+
+pub fn unix_ms() -> u64 {
+    web_time::SystemTime::now()
+        .duration_since(web_time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as u64
 }
 
 pub fn invite() -> Option<String> {

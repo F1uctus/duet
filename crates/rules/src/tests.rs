@@ -16,6 +16,7 @@ fn send(game: &mut WordGame, seat: Seat, action: Action, now: u64) -> bool {
             id: game.command_floor(seat) + 1,
             match_id: view.match_id,
             turn: view.turn,
+            round: view.round,
             action,
         },
         now,
@@ -69,6 +70,7 @@ fn timed_out_move_cannot_be_replayed_or_turned_into_a_guess() {
         id: 7,
         match_id: 1,
         turn: 0,
+        round: 1,
         action: Action::Guessed,
     };
     for _ in 0..2 {
@@ -117,4 +119,91 @@ fn reconnect_and_voice_agreement_preserve_the_remaining_time() {
     game.connected(Seat::Guest, false, 15_000);
     assert!(game.tick(15_000 + RECONNECT_MS));
     assert_eq!(game.phase(), Phase::Interrupted);
+}
+
+#[test]
+fn round_keeps_one_explainer_and_one_clock_until_the_results() {
+    let mut settings = GameSettings::default();
+    settings.format = Format::Rounds;
+    settings.set_round_size(5);
+    let mut game = WordGame::new(Mode::Shared, settings, 0).with_identity("room".into());
+    for seat in Seat::ALL {
+        game.set_player(seat, Profile::new("", 0), 0);
+    }
+    let epoch = 1_785_000_000_000;
+    assert!(send(&mut game, Seat::Host, Action::StartMatch, epoch));
+    let ready = game.view(Seat::Host, epoch);
+    assert_eq!(ready.initials.len(), 5);
+    assert_eq!(ready.round, 1);
+    assert_eq!(ready.played_at, epoch / 1000);
+    assert!(send(&mut game, Seat::Host, Action::StartTurn, epoch));
+    for offset in 1..=4 {
+        let now = epoch + offset * 1000;
+        assert!(game.view(Seat::Guest, now).word.is_none());
+        assert!(send(&mut game, Seat::Host, Action::Guessed, now));
+        let live = game.view(Seat::Host, now);
+        assert_eq!(live.active, Seat::Host);
+        assert_eq!(live.phase, Phase::Playing);
+        assert_eq!(live.remaining_ms, 90_000 - offset * 1000);
+        assert!(live.word.is_some());
+    }
+    assert!(send(&mut game, Seat::Host, Action::Pass, epoch + 5_000));
+    let result = game.view(Seat::Guest, epoch + 5_000);
+    assert_eq!(result.phase, Phase::RoundEnd);
+    assert_eq!(result.guesses, [0, 4]);
+    assert_eq!(result.passes, [1, 0]);
+    assert_eq!(result.round_guesses, 4);
+    assert_eq!(result.completed_rounds, 1);
+    assert!(result.word.is_none());
+    assert!(send(
+        &mut game,
+        Seat::Guest,
+        Action::NextRound,
+        epoch + 7_000
+    ));
+    let next = game.view(Seat::Host, epoch + 7_000);
+    assert_eq!(next.active, Seat::Guest);
+    assert_eq!(next.round, 2);
+    assert_eq!(next.match_key, result.match_key);
+    let stale = Command {
+        id: game.command_floor(Seat::Guest) + 1,
+        match_id: next.match_id,
+        turn: 0,
+        round: 1,
+        action: Action::StartTurn,
+    };
+    assert!(!game.command(Seat::Guest, stale, epoch + 7_000));
+    assert!(send(
+        &mut game,
+        Seat::Guest,
+        Action::StartTurn,
+        epoch + 8_000
+    ));
+    assert!(send(&mut game, Seat::Guest, Action::Guessed, epoch + 9_000));
+    assert!(game.tick(epoch + 98_000));
+    let timed_out = game.view(Seat::Host, epoch + 98_000);
+    assert_eq!(timed_out.phase, Phase::RoundEnd);
+    assert_eq!(timed_out.guesses, [1, 4]);
+    assert_eq!(timed_out.passes, [1, 0]);
+    assert_eq!(timed_out.turn, 1);
+    assert!(send(
+        &mut game,
+        Seat::Host,
+        Action::FinishMatch,
+        epoch + 99_000
+    ));
+    let final_result = game.view(Seat::Host, epoch + 99_000);
+    assert_eq!(final_result.phase, Phase::Finished);
+    assert_eq!(final_result.winner, Some(Seat::Guest));
+    assert_eq!(final_result.played_at, epoch / 1000);
+}
+
+#[test]
+fn rounds_default_to_ten_words_at_each_difficulty() {
+    for difficulty in Difficulty::ALL {
+        let mut settings = GameSettings::from(difficulty);
+        settings.format = Format::Rounds;
+        assert_eq!(settings.word_count(), 10);
+        assert_eq!(settings.seconds(), difficulty.seconds() * 2);
+    }
 }

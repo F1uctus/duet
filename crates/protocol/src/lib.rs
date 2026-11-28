@@ -1,7 +1,9 @@
+use std::num::NonZeroU8;
+
 use serde::{Deserialize, Serialize};
 use url::Url;
 
-pub const VERSION: u8 = 1;
+pub const VERSION: u8 = 2;
 pub const TURN_COUNT: usize = 10;
 pub const RECONNECT_MS: u64 = 60_000;
 pub const GAME_ID: &str = "guess-word";
@@ -74,6 +76,73 @@ impl Difficulty {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Format {
+    #[default]
+    Alternating,
+    Rounds,
+}
+
+pub const ROUND_SIZES: [u8; 3] = [5, 10, 15];
+
+fn default_round_size() -> NonZeroU8 {
+    NonZeroU8::new(10).unwrap()
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct GameSettings {
+    pub difficulty: Difficulty,
+    pub format: Format,
+    round_words: NonZeroU8,
+}
+
+impl Default for GameSettings {
+    fn default() -> Self {
+        Self {
+            difficulty: Difficulty::Normal,
+            format: Format::Alternating,
+            round_words: default_round_size(),
+        }
+    }
+}
+
+impl From<Difficulty> for GameSettings {
+    fn from(difficulty: Difficulty) -> Self {
+        Self {
+            difficulty,
+            ..Self::default()
+        }
+    }
+}
+
+impl GameSettings {
+    pub fn word_count(self) -> usize {
+        match self.format {
+            Format::Alternating => TURN_COUNT,
+            Format::Rounds => usize::from(self.round_words.get()),
+        }
+    }
+
+    pub fn seconds(self) -> u64 {
+        let base = self.difficulty.seconds();
+        match self.format {
+            Format::Alternating => base,
+            Format::Rounds => base * 2,
+        }
+    }
+
+    pub fn is_valid(self) -> bool {
+        ROUND_SIZES.contains(&self.round_words.get())
+    }
+
+    pub fn set_round_size(&mut self, words: u8) {
+        if ROUND_SIZES.contains(&words) {
+            self.round_words = NonZeroU8::new(words).unwrap();
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Mode {
     Shared,
@@ -87,6 +156,7 @@ pub enum Phase {
     Ready,
     Playing,
     Paused,
+    RoundEnd,
     Finished,
     Interrupted,
 }
@@ -119,16 +189,22 @@ pub struct Snapshot {
     pub match_id: u64,
     pub revision: u64,
     pub mode: Mode,
-    pub difficulty: Difficulty,
+    pub settings: GameSettings,
+    pub played_at: u64,
+    pub match_key: String,
     pub phase: Phase,
     pub seat: Seat,
     pub active: Seat,
     pub profiles: [Option<Profile>; 2],
     pub online: [bool; 2],
     pub turn: usize,
+    pub round: u32,
+    pub completed_rounds: u32,
+    pub round_guesses: u8,
+    pub guesses: [u32; 2],
     pub initials: Vec<char>,
     pub outcomes: Vec<Outcome>,
-    pub passes: [u8; 2],
+    pub passes: [u32; 2],
     pub winner: Option<Seat>,
     pub word: Option<String>,
     pub remaining_ms: u64,
@@ -145,7 +221,9 @@ pub enum Action {
     Pass,
     ResumeTurn,
     Rematch,
-    SetDifficulty(Difficulty),
+    SetSettings(GameSettings),
+    NextRound,
+    FinishMatch,
     Voice(VoiceState),
     ExternalVoice(bool),
 }
@@ -155,6 +233,7 @@ pub struct Command {
     pub id: u64,
     pub match_id: u64,
     pub turn: usize,
+    pub round: u32,
     pub action: Action,
 }
 
@@ -235,7 +314,8 @@ pub enum ServerMessage {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct RoomRequest {
     pub version: u8,
-    pub difficulty: Difficulty,
+    #[serde(flatten)]
+    pub settings: GameSettings,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

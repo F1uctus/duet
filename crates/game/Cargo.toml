@@ -18,6 +18,7 @@ serde_json.workspace = true
 anyhow.workspace = true
 url.workspace = true
 web-time.workspace = true
+chrono = { version = "0.4", default-features = false, features = ["std"] }
 bevy = { version = "0.19", default-features = false, features = ["std", "bevy_winit", "2d_bevy_render", "ui_bevy_render", "bevy_log", "default_font", "x11", "wayland", "android-native-activity", "webgl2"] }
 qrcode = { version = "0.14", default-features = false }
 async-channel = "2"

@@ -63,7 +63,7 @@ pub fn connect(url: String, profile: Profile) -> Handle {
     handle
 }
 
-pub fn create_remote(base: String, operating: Difficulty, profile: Profile) -> Handle {
+pub fn create_remote(base: String, settings: GameSettings, profile: Profile) -> Handle {
     let (handle, context) = channels();
     let events = context.events.clone();
     launch(
@@ -83,7 +83,7 @@ pub fn create_remote(base: String, operating: Difficulty, profile: Profile) -> H
                 .post(base.join("/api/rooms")?)
                 .json(&RoomRequest {
                     version: VERSION,
-                    difficulty: operating,
+                    settings,
                 })
                 .send()
                 .await
@@ -107,16 +107,14 @@ pub fn create_remote(base: String, operating: Difficulty, profile: Profile) -> H
     handle
 }
 
-pub fn create_lan(difficulty: Difficulty, profile: Profile) -> Handle {
+pub fn create_lan(settings: GameSettings, profile: Profile) -> Handle {
     let (handle, context) = channels();
     let events = context.events.clone();
     launch(
         async move {
             let address = lan_address()?;
             let hub = Hub::new(Mode::Lan, IceConfig::default());
-            let invite = hub
-                .create(difficulty)
-                .context("Не удалось создать комнату")?;
+            let invite = hub.create(settings).context("Не удалось создать комнату")?;
             let http = tokio::net::TcpListener::bind((address, 0))
                 .await
                 .context("Доступ к локальной сети")?;

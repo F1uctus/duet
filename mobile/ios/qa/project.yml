@@ -1,0 +1,45 @@
+name: DuetLayout
+options:
+  deploymentTarget:
+    iOS: "15.0"
+targets:
+  Duet:
+    type: application
+    platform: iOS
+    sources:
+      - ../main.swift
+    configFiles:
+      Debug: Rust.xcconfig
+      Release: Rust.xcconfig
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: dev.f1uctus.duet
+        INFOPLIST_FILE: ../Info.plist
+        GENERATE_INFOPLIST_FILE: NO
+        SWIFT_OBJC_BRIDGING_HEADER: ../Bridge.h
+        SWIFT_VERSION: 5.0
+        TARGETED_DEVICE_FAMILY: "2"
+        CODE_SIGNING_ALLOWED: NO
+  DuetLayoutTests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources:
+      - Tests
+    dependencies:
+      - target: Duet
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: dev.f1uctus.duet.layout-tests
+        GENERATE_INFOPLIST_FILE: YES
+        SWIFT_VERSION: 5.0
+        TARGETED_DEVICE_FAMILY: "2"
+        TEST_TARGET_NAME: Duet
+schemes:
+  DuetLayout:
+    build:
+      targets:
+        Duet: all
+        DuetLayoutTests: [test]
+    test:
+      targets:
+        - name: DuetLayoutTests
