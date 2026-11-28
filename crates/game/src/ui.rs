@@ -131,6 +131,7 @@ struct State {
     muted: bool,
     browser: bool,
     network_action: Option<Click>,
+    network_return: Page,
 }
 
 impl Default for State {
@@ -167,6 +168,7 @@ impl Default for State {
             muted: false,
             browser: cfg!(target_arch = "wasm32"),
             network_action: None,
+            network_return: Page::Setup,
         }
     }
 }
@@ -313,8 +315,8 @@ impl State {
                     (self.msg != previous_error).then(|| std::mem::take(&mut self.msg));
                 let page = if finished {
                     Page::Home
-                } else if self.browser && !self.join.is_empty() {
-                    Page::Join
+                } else if self.connection.is_some() {
+                    self.network_return
                 } else {
                     Page::Setup
                 };
@@ -358,7 +360,7 @@ impl State {
                 }
             }
             Click::Remote => {
-                if url::Url::parse(&self.prefs.remote).is_err() {
+                if !self.browser && url::Url::parse(&self.prefs.remote).is_err() {
                     self.msg = "Укажите HTTPS-адрес сервера комнаты".into();
                 } else {
                     self.open_network(action);
@@ -373,11 +375,19 @@ impl State {
             }
             Click::Match(action) => self.command(action),
             Click::Copy => {
-                self.msg = if self.invite.as_ref().is_some_and(|s| platform::copy(s)) {
-                    "Ссылка скопирована".into()
-                } else {
-                    "Ссылка указана под QR".into()
-                };
+                if let Some(invite) = &self.invite {
+                    #[cfg(target_arch = "wasm32")]
+                    platform::copy(invite);
+                    #[cfg(not(target_arch = "wasm32"))]
+                    {
+                        self.msg = if platform::copy(invite) {
+                            "Ссылка скопирована"
+                        } else {
+                            "Откройте QR другим устройством"
+                        }
+                        .into();
+                    }
+                }
             }
             Click::Scan => {
                 self.edit = Some(Field::Invite);
@@ -453,6 +463,7 @@ impl State {
     fn open_network(&mut self, action: Click) {
         let join = self.join.clone();
         let prefs = self.prefs.clone();
+        self.network_return = self.page;
         self.reset(Page::Opening);
         self.connection = match action {
             Click::Join => Some(net::connect(join, prefs.players[0].clone())),
@@ -464,6 +475,8 @@ impl State {
                 prefs.settings,
                 prefs.players[0].clone(),
             )),
+            #[cfg(target_arch = "wasm32")]
+            Click::Remote => Some(net::create_remote(prefs.settings, prefs.players[0].clone())),
             _ => None,
         };
     }
@@ -580,6 +593,18 @@ fn poll(
                 state.reset(Page::Join);
                 state.join = url;
             }
+            #[cfg(target_arch = "wasm32")]
+            platform::Event::Copied(copied) if state.invite.is_some() => {
+                state.msg = if copied {
+                    "Ссылка скопирована"
+                } else {
+                    "Откройте QR другим устройством"
+                }
+                .into();
+                state.dirty = true;
+            }
+            #[cfg(target_arch = "wasm32")]
+            platform::Event::Copied(_) => {}
             platform::Event::Microphone(true) => {
                 if let (Some(connection), Some(view)) = (&state.connection, &state.view) {
                     let _ = connection.input.try_send(net::Input::VoiceStart(view.seat));
@@ -645,11 +670,7 @@ fn poll(
                 state.dirty = true;
             }
             net::Event::Closed(message) => {
-                let next = if state.browser || state.invite.is_none() {
-                    Page::Join
-                } else {
-                    Page::Setup
-                };
+                let next = state.network_return;
                 state.reset(next);
                 state.msg = message;
             }
@@ -917,19 +938,15 @@ fn draw_page(parent: &mut ChildSpawnerCommands, font: &Handle<Font>, state: &Sta
                     WHITE,
                 );
             });
-            if !state.browser {
-                button(parent, font, "Играть", Click::Page(Page::Setup), true);
-            }
+            button(parent, font, "Играть", Click::Page(Page::Setup), true);
             button(
                 parent,
                 font,
                 "Присоединиться",
                 Click::Page(Page::Join),
-                state.browser,
+                false,
             );
-            if !state.browser {
-                button(parent, font, "Профили", Click::Page(Page::Profiles), false);
-            }
+            button(parent, font, "Профили", Click::Page(Page::Profiles), false);
             button(
                 parent,
                 font,
@@ -955,15 +972,20 @@ fn draw_page(parent: &mut ChildSpawnerCommands, font: &Handle<Font>, state: &Sta
                     false,
                 );
             });
-            button(parent, font, "Один телефон", Click::Shared, true);
-            button(parent, font, "Создать комнату рядом", Click::Lan, false);
-            button(
-                parent,
-                font,
-                "Создать удалённую комнату",
-                Click::Page(Page::Remote),
-                false,
-            );
+            if state.browser {
+                button(parent, font, "Создать комнату", Click::Remote, true);
+                button(parent, font, "Один экран", Click::Shared, false);
+            } else {
+                button(parent, font, "Один телефон", Click::Shared, true);
+                button(parent, font, "Создать комнату рядом", Click::Lan, false);
+                button(
+                    parent,
+                    font,
+                    "Создать удалённую комнату",
+                    Click::Page(Page::Remote),
+                    false,
+                );
+            }
             button(
                 parent,
                 font,
@@ -1294,17 +1316,17 @@ fn draw_match(
             }
         }
         if view.seat == Seat::Host && view.profiles[1].is_none() {
+            if let Some(qr) = &state.qr {
+                parent.spawn((
+                    ImageNode::new(qr.clone()),
+                    Node {
+                        width: px(190),
+                        height: px(190),
+                        ..default()
+                    },
+                ));
+            }
             if view.mode == Mode::Lan {
-                if let Some(qr) = &state.qr {
-                    parent.spawn((
-                        ImageNode::new(qr.clone()),
-                        Node {
-                            width: px(190),
-                            height: px(190),
-                            ..default()
-                        },
-                    ));
-                }
                 body(
                     parent,
                     font,

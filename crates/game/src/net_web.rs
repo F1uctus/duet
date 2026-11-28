@@ -2,7 +2,8 @@ use super::*;
 use futures_util::{FutureExt, select_biased};
 use gloo_timers::future::TimeoutFuture;
 use wasm_bindgen::{JsCast, closure::Closure};
-use web_sys::{CloseEvent, MessageEvent, WebSocket};
+use wasm_bindgen_futures::JsFuture;
+use web_sys::{CloseEvent, MessageEvent, Request, RequestInit, Response, WebSocket};
 use web_time::Instant;
 
 #[path = "voice_web.rs"]
@@ -30,6 +31,75 @@ pub fn connect(url: String, profile: Profile) -> Handle {
         }
     });
     handle
+}
+
+pub fn create_remote(settings: GameSettings, profile: Profile) -> Handle {
+    let (handle, context) = channels();
+    wasm_bindgen_futures::spawn_local(async move {
+        if let Err(message) = host_room(settings, profile, &context).await {
+            event(&context.events, Event::Closed(message));
+        }
+    });
+    handle
+}
+
+async fn host_room(
+    settings: GameSettings,
+    profile: Profile,
+    context: &Context,
+) -> Result<(), String> {
+    let unavailable = "Сервер комнаты недоступен";
+    let window = web_sys::window().ok_or(unavailable)?;
+    let origin = window.location().origin().map_err(|_| unavailable)?;
+    let base = url::Url::parse(&origin).map_err(|_| unavailable)?;
+    let request_body = serde_json::to_string(&RoomRequest {
+        version: VERSION,
+        settings,
+    })
+    .map_err(|_| "Не удалось подготовить настройки комнаты")?;
+    let abort = web_sys::AbortController::new().map_err(|_| unavailable)?;
+    let init = RequestInit::new();
+    init.set_method("POST");
+    init.set_body(&request_body.into());
+    init.set_signal(Some(&abort.signal()));
+    let request = Request::new_with_str_and_init("/api/rooms", &init).map_err(|_| unavailable)?;
+    request
+        .headers()
+        .set("Content-Type", "application/json")
+        .map_err(|_| unavailable)?;
+    let fetch = JsFuture::from(window.fetch_with_request(&request)).fuse();
+    let timeout = TimeoutFuture::new(8000).fuse();
+    let leave = context.input.recv().fuse();
+    futures_util::pin_mut!(fetch, timeout, leave);
+    let response = select_biased! {
+        _ = leave => { abort.abort(); return Ok(()); },
+        result = fetch => result.map_err(|_| unavailable)?.dyn_into::<Response>().map_err(|_| unavailable)?,
+        _ = timeout => { abort.abort(); return Err(unavailable.into()); },
+    };
+    if !response.ok() {
+        return Err(match response.status() {
+            403 => "Создайте комнату на сайте удалённой игры",
+            503 => "Сервер занят. Попробуйте ещё раз чуть позже",
+            _ => "Не удалось создать комнату",
+        }
+        .into());
+    }
+    let body = JsFuture::from(response.text().map_err(|_| unavailable)?)
+        .await
+        .map_err(|_| unavailable)?
+        .as_string()
+        .ok_or(unavailable)?;
+    let data: RoomInvite = serde_json::from_str(&body).map_err(|_| unavailable)?;
+    let link = InviteLink::make(&base, &data.room, &data.host, None);
+    let invite = InviteLink::parse(&link).ok_or("Сервер вернул неверное приглашение")?;
+    if context.input.is_closed() {
+        return Ok(());
+    }
+    event(
+        &context.events,
+        Event::Invite(InviteLink::make(&base, &data.room, &data.guest, None)),
+    );
+    drive(invite, profile, context).await
 }
 
 enum Packet {

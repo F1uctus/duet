@@ -1,0 +1,12 @@
+{
+	default_sni {$DUET_DOMAIN}
+}
+
+{$DUET_DOMAIN} {
+	tls {
+		issuer acme {
+			profile shortlived
+		}
+	}
+	reverse_proxy room:8080
+}

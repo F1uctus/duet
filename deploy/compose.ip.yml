@@ -1,0 +1,33 @@
+services:
+  https:
+    image: caddy:2.11-alpine
+    command: caddy run --config /etc/caddy/Caddyfile --adapter caddyfile
+    environment:
+      DUET_DOMAIN: ${DUET_DOMAIN:?Set DUET_DOMAIN}
+    volumes:
+      - ./Caddyfile.ip:/etc/caddy/Caddyfile:ro
+    ports: !override
+      - "${DUET_BIND_IPV4:?Set DUET_BIND_IPV4}:80:80"
+      - "${DUET_BIND_IPV4:?Set DUET_BIND_IPV4}:443:443"
+  turn:
+    command:
+      - --listening-ip=${DUET_BIND_IPV4:?Set DUET_BIND_IPV4}
+      - --relay-ip=${DUET_BIND_IPV4:?Set DUET_BIND_IPV4}
+      - --external-ip=${DUET_TURN_IPV4:?Set DUET_TURN_IPV4}
+      - --realm=${DUET_TURN_DOMAIN:?Set DUET_TURN_DOMAIN}
+      - --static-auth-secret=${DUET_TURN_SECRET:?Set DUET_TURN_SECRET}
+      - --no-cli
+      - --fingerprint
+      - --use-auth-secret
+      - --min-port=49160
+      - --max-port=49200
+      - --user-quota=4
+      - --total-quota=128
+      - --denied-peer-ip=10.0.0.0-10.255.255.255
+      - --denied-peer-ip=169.254.0.0-169.254.255.255
+      - --denied-peer-ip=172.16.0.0-172.31.255.255
+      - --denied-peer-ip=192.168.0.0-192.168.255.255
+      - --no-multicast-peers
+      - --no-tls
+      - --no-dtls
+      - --log-file=stdout

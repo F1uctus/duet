@@ -9,6 +9,8 @@ pub enum Event {
     Text(Option<String>),
     #[cfg(target_arch = "wasm32")]
     Invitation(String),
+    #[cfg(target_arch = "wasm32")]
+    Copied(bool),
     Microphone(bool),
     Network(bool),
 }
@@ -43,8 +45,25 @@ pub fn load() -> Preferences {
     }
     #[cfg(target_arch = "wasm32")]
     {
-        Preferences::default()
+        browser_storage()
+            .and_then(|store| store.get_item("duet.preferences").ok().flatten())
+            .and_then(|json| serde_json::from_str(&json).ok())
+            .unwrap_or_default()
     }
+}
+
+#[cfg(target_arch = "wasm32")]
+fn browser_storage() -> Option<web_sys::Storage> {
+    web_sys::window()?.local_storage().ok().flatten()
+}
+
+#[cfg(target_arch = "wasm32")]
+fn save_browser(key: &str, data: &impl serde::Serialize) -> anyhow::Result<()> {
+    let storage =
+        browser_storage().ok_or_else(|| anyhow::anyhow!("Хранилище браузера недоступно"))?;
+    storage
+        .set_item(key, &serde_json::to_string(data)?)
+        .map_err(|_| anyhow::anyhow!("Хранилище браузера недоступно или заполнено"))
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -60,19 +79,18 @@ fn save_data(name: &str, data: &impl serde::Serialize) -> anyhow::Result<()> {
     Ok(())
 }
 
-pub fn save(_preferences: &Preferences) -> anyhow::Result<()> {
+pub fn save(preferences: &Preferences) -> anyhow::Result<()> {
     #[cfg(not(target_arch = "wasm32"))]
-    return save_data("profiles.json", _preferences);
+    return save_data("profiles.json", preferences);
     #[cfg(target_arch = "wasm32")]
-    Ok(())
+    save_browser("duet.preferences", preferences)
 }
 
 pub fn load_history() -> History {
     #[cfg(not(target_arch = "wasm32"))]
     let bytes = data_dir().and_then(|dir| std::fs::read(dir.join("history.json")).ok());
     #[cfg(target_arch = "wasm32")]
-    let bytes = web_sys::window()
-        .and_then(|window| window.local_storage().ok().flatten())
+    let bytes = browser_storage()
         .and_then(|store| store.get_item("duet.history").ok().flatten())
         .map(String::into_bytes);
     bytes
@@ -84,14 +102,7 @@ pub fn save_history(history: &History) -> anyhow::Result<()> {
     #[cfg(not(target_arch = "wasm32"))]
     return save_data("history.json", history);
     #[cfg(target_arch = "wasm32")]
-    {
-        let storage = web_sys::window()
-            .and_then(|window| window.local_storage().ok().flatten())
-            .ok_or_else(|| anyhow::anyhow!("Хранилище браузера недоступно"))?;
-        storage
-            .set_item("duet.history", &serde_json::to_string(history)?)
-            .map_err(|_| anyhow::anyhow!("Хранилище браузера недоступно или заполнено"))
-    }
+    save_browser("duet.history", history)
 }
 
 pub fn unix_ms() -> u64 {
@@ -171,8 +182,24 @@ pub fn copy(value: &str) -> bool {
         .is_some_and(|clipboard| clipboard.set_text(value).is_ok())
 }
 #[cfg(target_arch = "wasm32")]
-pub fn copy(_value: &str) -> bool {
-    false
+pub fn copy(value: &str) {
+    let Some(window) = web_sys::window() else {
+        return;
+    };
+    let clipboard = window.navigator().clipboard();
+    if !window.is_secure_context() || clipboard.is_undefined() {
+        let _ = window.prompt_with_message_and_default("Ссылка на комнату", value);
+        return;
+    }
+    let pending = clipboard.write_text(value);
+    let value = value.to_owned();
+    wasm_bindgen_futures::spawn_local(async move {
+        let copied = wasm_bindgen_futures::JsFuture::from(pending).await.is_ok();
+        if !copied {
+            let _ = window.prompt_with_message_and_default("Ссылка на комнату", &value);
+        }
+        emit(Event::Copied(copied));
+    });
 }
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub fn scan() -> bool {
