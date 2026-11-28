@@ -59,7 +59,7 @@ pub fn main() {
         // This 2D UI needs no compute shaders. The Android compatibility
         // limits also avoid a MediaTek shader-compiler abort at startup.
         plugins.set(RenderPlugin {
-            render_creation: RenderCreation::Automatic(WgpuSettings {
+            render_creation: RenderCreation::Automatic(Box::new(WgpuSettings {
                 priority: WgpuSettingsPriority::WebGL2,
                 limits: WgpuLimits {
                     max_texture_dimension_2d: 4096,
@@ -67,7 +67,7 @@ pub fn main() {
                 },
                 features: WgpuFeatures::empty(),
                 ..default()
-            }),
+            })),
             ..default()
         })
     };
