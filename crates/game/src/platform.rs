@@ -7,6 +7,8 @@ pub enum Event {
         allow(dead_code)
     )]
     Text(Option<String>),
+    #[cfg(target_arch = "wasm32")]
+    Invitation(String),
     Microphone(bool),
     Network(bool),
 }
@@ -300,5 +302,23 @@ mod mobile {
     #[unsafe(no_mangle)]
     pub extern "C" fn duet_microphone_result(allowed: bool) {
         emit(Event::Microphone(allowed));
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+pub fn watch_invitations() {
+    use wasm_bindgen::{JsCast, closure::Closure};
+    if let Some(window) = web_sys::window() {
+        let on_change = Closure::<dyn FnMut(web_sys::Event)>::new(|_| {
+            if let Some(url) = invite() {
+                emit(Event::Invitation(url));
+            }
+        });
+        if window
+            .add_event_listener_with_callback("hashchange", on_change.as_ref().unchecked_ref())
+            .is_ok()
+        {
+            on_change.forget();
+        }
     }
 }

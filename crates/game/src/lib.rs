@@ -56,6 +56,7 @@ pub fn main() {
 #[cfg(target_arch = "wasm32")]
 #[wasm_bindgen::prelude::wasm_bindgen(start)]
 pub fn boot() {
+    platform::watch_invitations();
     main();
 }
 

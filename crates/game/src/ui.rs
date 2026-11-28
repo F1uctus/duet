@@ -502,6 +502,11 @@ fn poll(
     for event in platform::take_events() {
         match event {
             platform::Event::Text(result) => state.finish_edit(result),
+            #[cfg(target_arch = "wasm32")]
+            platform::Event::Invitation(url) => {
+                state.reset(Page::Join);
+                state.join = url;
+            }
             platform::Event::Microphone(true) => {
                 if let (Some(connection), Some(view)) = (&state.connection, &state.view) {
                     let _ = connection.input.try_send(net::Input::VoiceStart(view.seat));

@@ -24,6 +24,7 @@ pub enum Input {
 }
 
 pub enum Event {
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     Invite(String),
     Snapshot(Box<Snapshot>),
     Offline,
