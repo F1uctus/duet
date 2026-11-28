@@ -1,0 +1,10 @@
+/target/
+/dist/
+.env
+*.jks
+*.p12
+*.mobileprovision
+*.ipa
+*.apk
+.gradle/
+DerivedData/

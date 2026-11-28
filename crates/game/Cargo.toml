@@ -1,0 +1,53 @@
+[package]
+name = "duet-game"
+version.workspace = true
+edition.workspace = true
+
+[lib]
+crate-type = ["rlib"]
+
+[[bin]]
+name = "duet"
+path = "src/main.rs"
+
+[dependencies]
+duet-protocol.workspace = true
+duet-rules.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+anyhow.workspace = true
+url.workspace = true
+web-time.workspace = true
+bevy = { version = "0.19", default-features = false, features = ["std", "bevy_winit", "2d_bevy_render", "ui_bevy_render", "bevy_log", "default_font", "x11", "wayland", "android-native-activity", "webgl2"] }
+qrcode = { version = "0.14", default-features = false }
+async-channel = "2"
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+duet-rooms.workspace = true
+tokio.workspace = true
+futures-util.workspace = true
+tokio-tungstenite = { version = "0.29", features = ["rustls-tls-webpki-roots"] }
+iroh = "1.5"
+rand = "0.9"
+kessel-audio = "0.2.5"
+webrtc = "0.17.1"
+bytes = "1"
+axum = "0.8"
+if-addrs = "0.14"
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+dirs = "6"
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+wasm-bindgen = "0.2"
+wasm-bindgen-futures = "0.4"
+js-sys = "0.3"
+gloo-timers = { version = "0.3", features = ["futures"] }
+futures-util.workspace = true
+web-sys = { version = "0.3", features = ["Window", "Document", "Element", "Location", "Storage", "WebSocket", "CloseEvent", "MessageEvent", "Event", "ErrorEvent", "Navigator", "HtmlInputElement", "HtmlElement", "HtmlAudioElement", "HtmlMediaElement", "MediaDevices", "MediaStream", "MediaStreamConstraints", "MediaStreamTrack", "RtcConfiguration", "RtcIceServer", "RtcIceTransportPolicy", "RtcIceCandidate", "RtcIceCandidateInit", "RtcPeerConnection", "RtcPeerConnectionIceEvent", "RtcPeerConnectionState", "RtcSessionDescriptionInit", "RtcSdpType", "RtcTrackEvent", "RtcRtpSender", "RtcSignalingState", "CssStyleDeclaration", "Crypto", "Performance"] }
+
+[target.'cfg(target_os = "android")'.dependencies]
+jni = "0.21"
+ndk-context = "0.1"
+
+[target.'cfg(not(any(target_os = "android", target_os = "ios", target_arch = "wasm32")))'.dependencies]
+arboard = { version = "3", default-features = false }

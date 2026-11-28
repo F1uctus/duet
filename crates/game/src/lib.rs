@@ -1,0 +1,66 @@
+mod net;
+mod platform;
+mod ui;
+
+use bevy::{prelude::*, window::WindowResolution};
+use duet_protocol::{Difficulty, Profile};
+use serde::{Deserialize, Serialize};
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(default)]
+struct Preferences {
+    players: [Profile; 2],
+    difficulty: Difficulty,
+    remote: String,
+}
+
+impl Default for Preferences {
+    fn default() -> Self {
+        Self {
+            players: [Profile::new("", 0), Profile::new("", 1)],
+            difficulty: Difficulty::default(),
+            remote: option_env!("DUET_REMOTE_ORIGIN").unwrap_or_default().into(),
+        }
+    }
+}
+
+#[cfg_attr(not(target_arch = "wasm32"), bevy_main)]
+pub fn main() {
+    let mut window = Window {
+        title: "Игры на двоих".into(),
+        resolution: WindowResolution::new(430, 800),
+        ..default()
+    };
+    #[cfg(target_arch = "wasm32")]
+    {
+        window.canvas = Some("#duet".into());
+        window.fit_canvas_to_parent = true;
+        window.prevent_default_event_handling = true;
+    }
+    #[cfg(any(target_os = "ios", target_os = "android"))]
+    {
+        window.resizable = false;
+    }
+    #[cfg(not(any(target_arch = "wasm32", target_os = "ios", target_os = "android")))]
+    let _ = &mut window;
+    App::new()
+        .insert_resource(ClearColor(Color::srgb_u8(247, 245, 240)))
+        .add_plugins(DefaultPlugins.set(WindowPlugin {
+            primary_window: Some(window),
+            ..default()
+        }))
+        .add_plugins(ui::GameUi)
+        .run();
+}
+
+#[cfg(target_arch = "wasm32")]
+#[wasm_bindgen::prelude::wasm_bindgen(start)]
+pub fn boot() {
+    main();
+}
+
+#[cfg(target_os = "ios")]
+#[unsafe(no_mangle)]
+pub extern "C" fn duet_main() {
+    main();
+}

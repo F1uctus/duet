@@ -1,0 +1,19 @@
+[package]
+name = "duet-rooms"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+duet-protocol.workspace = true
+duet-rules.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+anyhow.workspace = true
+tokio.workspace = true
+futures-util.workspace = true
+axum = { version = "0.8", features = ["ws"] }
+rand = "0.9"
+base64 = "0.22"
+hmac = "0.12"
+sha1 = "0.10"
+tower-http = { version = "0.6", features = ["fs"] }

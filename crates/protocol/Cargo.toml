@@ -1,0 +1,8 @@
+[package]
+name = "duet-protocol"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+serde.workspace = true
+url.workspace = true

@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "https://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleDisplayName</key><string>Игры на двоих</string>
+    <key>CFBundleName</key><string>Duet</string>
+    <key>CFBundleExecutable</key><string>Duet</string>
+    <key>CFBundleIdentifier</key><string>dev.f1uctus.duet</string>
+    <key>CFBundlePackageType</key><string>APPL</string>
+    <key>CFBundleShortVersionString</key><string>0.1.0</string>
+    <key>CFBundleVersion</key><string>1</string>
+    <key>MinimumOSVersion</key><string>15.0</string>
+    <key>CFBundleSupportedPlatforms</key><array><string>iPhoneOS</string></array>
+    <key>UIDeviceFamily</key><array><integer>1</integer><integer>2</integer></array>
+    <key>UILaunchScreen</key><dict/>
+    <key>UISupportedInterfaceOrientations</key>
+    <array><string>UIInterfaceOrientationPortrait</string></array>
+    <key>NSLocalNetworkUsageDescription</key>
+    <string>Чтобы соединить два телефона в одной Wi-Fi сети.</string>
+    <key>NSCameraUsageDescription</key>
+    <string>Чтобы отсканировать QR комнаты.</string>
+    <key>NSMicrophoneUsageDescription</key>
+    <string>Чтобы разговаривать во время удалённого матча.</string>
+</dict>
+</plist>

@@ -1,0 +1,35 @@
+name: Build Linux, web and Android
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  targets:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 55
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Set up system dependencies
+        run: sudo apt-get update && sudo apt-get install -y libasound2-dev libudev-dev libxkbcommon-dev libwayland-dev clang cmake
+      - name: Set up Rust and the Android SDK
+        run: |
+          rustup toolchain install 1.99.0 --profile minimal --target wasm32-unknown-unknown,aarch64-linux-android
+          sdkmanager 'platforms;android-36' 'build-tools;36.0.0' 'ndk;28.2.13676358'
+          WASM_CLI=$(awk '/^name = "wasm-bindgen"$/{getline;gsub(/"/,"",$3);print $3;exit}' Cargo.lock)
+          cargo install --locked wasm-bindgen-cli --version "$WASM_CLI"
+      - name: Test and build
+        run: |
+          cargo test --locked -p duet-rules -p duet-rooms
+          ./scripts/build-web.sh
+          ./scripts/build-android.sh
+          ./scripts/build-local.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: duet-local-targets
+          path: |
+            dist/duet-android.apk
+            dist/duet-linux
+            dist/duet-server
+            dist/web/

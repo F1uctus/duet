@@ -1,0 +1,44 @@
+services:
+  room:
+    image: debian:trixie-slim
+    command: /app/duet-server
+    volumes:
+      - ../dist/duet-server:/app/duet-server:ro
+      - ../dist/web:/app/web:ro
+    environment:
+      DUET_HTTP_ADDR: 0.0.0.0:8080
+      DUET_WEB_DIR: /app/web
+      DUET_PUBLIC_ORIGIN: https://${DUET_DOMAIN:?Set DUET_DOMAIN}
+      DUET_STUN_URLS: stun:${DUET_TURN_DOMAIN:?Set DUET_TURN_DOMAIN}:3478
+      DUET_TURN_URLS: turn:${DUET_TURN_DOMAIN}:3478?transport=udp,turn:${DUET_TURN_DOMAIN}:3478?transport=tcp
+      DUET_TURN_SECRET: ${DUET_TURN_SECRET:?Set DUET_TURN_SECRET}
+    restart: unless-stopped
+  https:
+    image: caddy:2
+    command: caddy reverse-proxy --from ${DUET_DOMAIN:?Set DUET_DOMAIN} --to room:8080
+    volumes:
+      - caddy_data:/data
+    ports:
+      - "80:80"
+      - "443:443"
+    restart: unless-stopped
+  turn:
+    image: coturn/coturn:4.8
+    network_mode: host
+    command:
+      - --no-cli
+      - --fingerprint
+      - --use-auth-secret
+      - --static-auth-secret=${DUET_TURN_SECRET:?Set DUET_TURN_SECRET}
+      - --realm=${DUET_TURN_DOMAIN:?Set DUET_TURN_DOMAIN}
+      - --external-ip=${DUET_TURN_IPV4:?Set DUET_TURN_IPV4}
+      - --min-port=49160
+      - --max-port=49200
+      - --no-loopback-peers
+      - --no-multicast-peers
+      - --no-tls
+      - --no-dtls
+      - --log-file=stdout
+    restart: unless-stopped
+volumes:
+  caddy_data:

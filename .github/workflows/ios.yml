@@ -1,0 +1,32 @@
+name: Build unsigned iOS IPA
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  ipa:
+    runs-on: macos-26
+    timeout-minutes: 55
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v6
+        with:
+          ref: ios-assets-${{ github.sha }}
+          path: .ios-bundle
+          persist-credentials: false
+      - name: Verify and unpack the locally built web bundle
+        run: |
+          test "$(cat .ios-bundle/SOURCE_COMMIT)" = "$GITHUB_SHA"
+          mkdir -p dist/web
+          tar -xzf .ios-bundle/web.tar.gz -C dist/web
+      - name: Install the Rust iOS target
+        run: rustup toolchain install 1.99.0 --profile minimal --target aarch64-apple-ios
+      - name: Package
+        run: ./scripts/build-ios.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: duet-ios-unsigned
+          path: dist/duet-ios-unsigned.ipa
+          if-no-files-found: error

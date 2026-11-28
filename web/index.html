@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="ru">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Игры на двоих</title>
+<style>
+html,body,#game{width:100%;height:100%;margin:0;background:#f7f5f0}
+#game{position:fixed;inset:0}
+#duet{display:block;width:100%;height:100%;touch-action:none}
+#boot{position:absolute;inset:0;display:grid;place-content:center;padding:24px;font:18px system-ui;color:#24284c;pointer-events:none;text-align:center}
+</style>
+<div id="game"><canvas id="duet"></canvas></div>
+<div id="boot" role="status">Загружаем игру…</div>
+<script type="module">
+import init from "./duet.js";
+const status = document.getElementById("boot");
+if (!document.createElement("canvas").getContext("webgl2")) {
+  status.textContent = "Для игры нужен WebGL 2. Откройте ссылку в другом браузере или в приложении.";
+} else {
+  try { await init(); status.remove(); }
+  catch (error) { console.error(error); status.textContent = "Не удалось запустить игру. Перезагрузите страницу."; }
+}
+</script>
+</html>

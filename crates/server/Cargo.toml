@@ -1,0 +1,11 @@
+[package]
+name = "duet-server"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+duet-rooms.workspace = true
+duet-protocol.workspace = true
+axum = "0.8"
+tokio.workspace = true
+anyhow.workspace = true
