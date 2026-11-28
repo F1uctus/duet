@@ -61,7 +61,10 @@ pub fn main() {
         plugins.set(RenderPlugin {
             render_creation: RenderCreation::Automatic(WgpuSettings {
                 priority: WgpuSettingsPriority::WebGL2,
-                limits: WgpuLimits::downlevel_webgl2_defaults(),
+                limits: WgpuLimits {
+                    max_texture_dimension_2d: 4096,
+                    ..WgpuLimits::downlevel_webgl2_defaults()
+                },
                 features: WgpuFeatures::empty(),
                 ..default()
             }),

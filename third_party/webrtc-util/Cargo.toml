@@ -111,7 +111,12 @@ version = "0.11.3"
 [dev-dependencies.tokio-test]
 version = "0.4.4"
 
-[target."cfg(not(windows))".dependencies.nix]
+[target.'cfg(all(not(windows), not(target_os = "ios")))'.dependencies.nix]
+version = "0.26.2"
+default-features = false
+features = ["net"]
+
+[target.'cfg(target_os = "ios")'.dependencies.nix]
 version = "0.32.0"
 default-features = false
 features = ["net"]
