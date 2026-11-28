@@ -1005,24 +1005,16 @@ fn draw_page(parent: &mut ChildSpawnerCommands, font: &Handle<Font>, state: &Sta
                                 width: px(51),
                                 height: px(51),
                                 border_radius: BorderRadius::all(px(25)),
+                                border: UiRect::all(px(if current { 2 } else { 0 })),
                                 justify_content: JustifyContent::Center,
                                 align_items: AlignItems::Center,
                                 ..default()
                             },
                             BackgroundColor(color),
+                            BorderColor::all(ACCENT),
                         ))
                         .with_children(|child| {
-                            text(
-                                child,
-                                font,
-                                if current {
-                                    "✓".into()
-                                } else {
-                                    (index + 1).to_string()
-                                },
-                                19.0,
-                                INK,
-                            )
+                            text(child, font, (index + 1).to_string(), 19.0, INK)
                         });
                 }
             });

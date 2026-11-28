@@ -221,10 +221,11 @@ async fn offer(peer: &RTCPeerConnection, out: &Sender<ClientMessage>) -> Result<
         }
         return Ok(());
     }
+    let restart = peer.local_description().await.is_some();
     let description = peer
         .create_offer(Some(
             webrtc::peer_connection::offer_answer_options::RTCOfferOptions {
-                ice_restart: true,
+                ice_restart: restart,
                 ..Default::default()
             },
         ))
