@@ -138,7 +138,13 @@ pub fn create_lan(difficulty: Difficulty, profile: Profile) -> Handle {
             let http_hub = hub.clone();
             let origin = base.origin().ascii_serialization();
             let _http = Abort(tokio::spawn(async move {
-                let _ = axum::serve(http, duet_rooms::router(http_hub, web, origin)).await;
+                let _ = axum::serve(
+                    http.tap_io(|socket| {
+                        let _ = socket.set_nodelay(true);
+                    }),
+                    duet_rooms::router(http_hub, web, origin),
+                )
+                .await;
             }));
             let iroh_hub = hub.clone();
             let room_id = invite.room.clone();
