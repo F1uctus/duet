@@ -126,6 +126,7 @@ async fn drive(invite: InviteLink, profile: Profile, context: &Context) -> Resul
             let mut voice: Option<voice::Voice> = None;
             let (ready, started) = async_channel::bounded(1);
             let mut voice_starting = false;
+            let mut voice_allowed = false;
             let mut ping = (0, Instant::now());
             let mut heard = Instant::now();
             loop {
@@ -167,6 +168,7 @@ async fn drive(invite: InviteLink, profile: Profile, context: &Context) -> Resul
                             if voice_starting { continue; }
                             drop(voice.take());
                             voice_starting = true;
+                            voice_allowed = true;
                             let (ice, socket, events, ready) = (ice.clone(), socket.socket.clone(), context.events.clone(), ready.clone());
                             let signals = std::mem::take(&mut pending);
                             wasm_bindgen_futures::spawn_local(async move {
@@ -174,7 +176,7 @@ async fn drive(invite: InviteLink, profile: Profile, context: &Context) -> Resul
                                 let _ = ready.send(result).await;
                             });
                         }
-                        Ok(Input::VoiceStop) => { drop(voice.take()); }
+                        Ok(Input::VoiceStop) => { voice_allowed = false; drop(voice.take()); }
                 Ok(Input::Mute(muted)) => {
                             if let Some(voice) = &voice { voice.mute(muted); }
                         }
@@ -187,12 +189,12 @@ async fn drive(invite: InviteLink, profile: Profile, context: &Context) -> Resul
                     result = voice_ready => {
                         voice_starting = false;
                         match result {
-                            Ok(Ok(new)) => {
+                            Ok(Ok(new)) if voice_allowed => {
                                 for signal in pending.drain(..) { new.signal(signal); }
                                 voice = Some(new);
                             }
-                            Ok(Err(message)) => event(&context.events, Event::Voice(VoiceState::Lost, Some(message))),
-                            Err(_) => {}
+                            Ok(Err(message)) if voice_allowed => event(&context.events, Event::Voice(VoiceState::Lost, Some(message))),
+                            _ => {}
                         }
                     },
                     _ = beat => {
