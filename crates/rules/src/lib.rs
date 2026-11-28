@@ -1,5 +1,6 @@
 use duet_protocol::*;
 use rand::{SeedableRng, rngs::SmallRng, seq::SliceRandom};
+use std::collections::VecDeque;
 
 pub trait GameRules {
     fn phase(&self) -> Phase;
@@ -28,7 +29,7 @@ pub struct WordGame {
     remaining_ms: u64,
     match_id: u64,
     revision: u64,
-    last_command: [Option<(u64, bool)>; 2],
+    recent_commands: [VecDeque<(u64, bool)>; 2],
 }
 
 impl WordGame {
@@ -58,12 +59,14 @@ impl WordGame {
             remaining_ms: 0,
             match_id: 0,
             revision: 0,
-            last_command: [None; 2],
+            recent_commands: std::array::from_fn(|_| VecDeque::with_capacity(32)),
         }
     }
 
     pub fn command_floor(&self, seat: Seat) -> u64 {
-        self.last_command[seat.index()].map_or(0, |(id, _)| id)
+        self.recent_commands[seat.index()]
+            .back()
+            .map_or(0, |(id, _)| *id)
     }
 
     pub fn revision(&self) -> u64 {
@@ -232,16 +235,23 @@ impl GameRules for WordGame {
     fn command(&mut self, seat: Seat, command: Command, now: u64) -> bool {
         self.tick(now);
         let index = seat.index();
-        if let Some((id, applied)) = self.last_command[index] {
-            if command.id <= id {
-                return command.id == id && applied;
-            }
+        if self.recent_commands[index]
+            .back()
+            .is_some_and(|(id, _)| command.id <= *id)
+        {
+            return self.recent_commands[index]
+                .iter()
+                .find(|(id, _)| command.id == *id)
+                .is_some_and(|(_, applied)| *applied);
         }
         let room_action = matches!(command.action, Action::Voice(_));
         let current = command.match_id == self.match_id && command.turn == self.outcomes.len();
         let applied =
             self.online[index] && (room_action || current) && self.apply(seat, command.action, now);
-        self.last_command[index] = Some((command.id, applied));
+        if self.recent_commands[index].len() == 32 {
+            self.recent_commands[index].pop_front();
+        }
+        self.recent_commands[index].push_back((command.id, applied));
         applied
     }
 

@@ -209,12 +209,27 @@ pub enum ClientMessage {
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ServerMessage {
-    Welcome { resume: String, ice: Vec<IceServer> },
-    State { snapshot: Box<Snapshot> },
-    Ack { id: u64, applied: bool },
-    Signal { signal: Signal },
-    Pong { id: u64 },
-    Error { message: String },
+    Welcome {
+        resume: String,
+        ice: Vec<IceServer>,
+        command_floor: u64,
+    },
+    State {
+        snapshot: Box<Snapshot>,
+    },
+    Ack {
+        id: u64,
+        applied: bool,
+    },
+    Signal {
+        signal: Signal,
+    },
+    Pong {
+        id: u64,
+    },
+    Error {
+        message: String,
+    },
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
