@@ -30,6 +30,7 @@ jobs:
             ~/.cargo/registry
             target
           key: ios-rust-1.99-${{ runner.arch }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: ios-rust-1.99-${{ runner.arch }}-
       - name: Package
         run: ./scripts/build-ios.sh
       - uses: actions/cache/save@v4

@@ -2,6 +2,7 @@
 members = ["crates/protocol", "crates/rules", "crates/rooms", "crates/game", "crates/server"]
 default-members = ["crates/game", "crates/server"]
 resolver = "2"
+exclude = ["third_party/webrtc-util"]
 
 [workspace.package]
 version = "0.1.0"
@@ -30,3 +31,6 @@ strip = "debuginfo"
 [profile.web]
 inherits = "release"
 opt-level = "s"
+
+[patch.crates-io]
+webrtc-util = { path = "third_party/webrtc-util" }

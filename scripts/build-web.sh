@@ -11,7 +11,7 @@ cargo rustc --locked -p duet-game --lib --target wasm32-unknown-unknown --profil
 mkdir -p dist
 duet_web=$(mktemp -d "$PWD/dist/.web.XXXXXX")
 trap 'rm -rf -- "$duet_web"' EXIT
-wasm-bindgen --target web --no-typescript --out-dir "$duet_web" --out-name duet \
+wasm-bindgen --target web --no-typescript --remove-name-section --remove-producers-section --out-dir "$duet_web" --out-name duet \
     "$CARGO_TARGET_DIR/wasm32-unknown-unknown/web/duet_game.wasm"
 cp web/index.html "$duet_web/index.html"
 gzip -nk "$duet_web/duet_bg.wasm"
