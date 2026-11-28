@@ -43,12 +43,34 @@ pub fn main() {
     }
     #[cfg(not(any(target_arch = "wasm32", target_os = "ios", target_os = "android")))]
     let _ = &mut window;
+    let plugins = DefaultPlugins.set(WindowPlugin {
+        primary_window: Some(window),
+        ..default()
+    });
+    #[cfg(target_os = "android")]
+    let plugins = {
+        use bevy::render::{
+            RenderPlugin,
+            settings::{
+                RenderCreation, WgpuFeatures, WgpuLimits, WgpuSettings, WgpuSettingsPriority,
+            },
+        };
+
+        // This 2D UI needs no compute shaders. The Android compatibility
+        // limits also avoid a MediaTek shader-compiler abort at startup.
+        plugins.set(RenderPlugin {
+            render_creation: RenderCreation::Automatic(WgpuSettings {
+                priority: WgpuSettingsPriority::WebGL2,
+                limits: WgpuLimits::downlevel_webgl2_defaults(),
+                features: WgpuFeatures::empty(),
+                ..default()
+            }),
+            ..default()
+        })
+    };
     App::new()
         .insert_resource(ClearColor(Color::srgb_u8(247, 245, 240)))
-        .add_plugins(DefaultPlugins.set(WindowPlugin {
-            primary_window: Some(window),
-            ..default()
-        }))
+        .add_plugins(plugins)
         .add_plugins(ui::GameUi)
         .run();
 }

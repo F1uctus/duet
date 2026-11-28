@@ -29,7 +29,8 @@ mkdir -p "$package/classes" "$package/lib/arm64-v8a"
 "$JAVA_HOME/bin/jar" cf "$package/classes.jar" -C "$package/classes" .
 "$tools/d8" --min-api 28 --lib "$android_jar" --output "$package" "$package/classes.jar" "$zxing"
 "$tools/aapt2" link -I "$android_jar" --manifest mobile/android/AndroidManifest.xml -o "$package/app.apk"
-cp "$CARGO_TARGET_DIR/aarch64-linux-android/release/libduet_game.so" "$package/lib/arm64-v8a/"
+"$ndk_bin/llvm-strip" --strip-unneeded -o "$package/lib/arm64-v8a/libduet_game.so" \
+    "$CARGO_TARGET_DIR/aarch64-linux-android/release/libduet_game.so"
 (cd "$package" && zip -q -0 app.apk classes.dex lib/arm64-v8a/libduet_game.so)
 "$tools/zipalign" -f -P 16 4 "$package/app.apk" "$package/aligned.apk"
 debug_key="$CARGO_TARGET_DIR/android-tools/debug.jks"
@@ -38,5 +39,6 @@ if [[ ! -f "$debug_key" ]]; then
         -storepass android -keypass android -dname "CN=Android Debug" -keyalg RSA -keysize 2048 -validity 10000
 fi
 "$tools/apksigner" sign --ks "$debug_key" --ks-pass pass:android --key-pass pass:android \
-    --out dist/duet-android.apk "$package/aligned.apk"
-"$tools/apksigner" verify dist/duet-android.apk
+    --v4-signing-enabled false --out "$package/duet-android.apk" "$package/aligned.apk"
+"$tools/apksigner" verify "$package/duet-android.apk"
+mv "$package/duet-android.apk" dist/duet-android.apk
