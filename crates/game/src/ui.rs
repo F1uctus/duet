@@ -212,13 +212,30 @@ impl State {
         }
     }
 
-    fn set_view(&mut self, snapshot: Box<Snapshot>) {
-        if self.history.record(&snapshot)
+    fn record_history(&mut self, snapshot: &Snapshot) {
+        if self.history.record(snapshot)
             && let Err(error) = platform::save_history(&self.history)
         {
             self.msg = format!("Не удалось сохранить историю. {error}");
             self.dirty = true;
         }
+    }
+
+    fn leave_match(&mut self) {
+        let Some(mut snapshot) = self.view.clone() else {
+            return;
+        };
+        if matches!(
+            snapshot.phase,
+            Phase::Ready | Phase::Playing | Phase::Paused
+        ) {
+            snapshot.phase = Phase::Interrupted;
+            self.record_history(&snapshot);
+        }
+    }
+
+    fn set_view(&mut self, snapshot: Box<Snapshot>) {
+        self.record_history(&snapshot);
         if snapshot.external_votes == [true; 2]
             && self
                 .view
@@ -285,19 +302,27 @@ impl State {
                 }
                 self.edit = None;
             }
-            Click::Back => self.reset(
-                if self
+            Click::Back => {
+                let finished = self
                     .view
                     .as_ref()
-                    .is_some_and(|view| view.phase == Phase::Finished)
-                {
+                    .is_some_and(|view| view.phase == Phase::Finished);
+                let previous_error = self.msg.clone();
+                self.leave_match();
+                let history_error =
+                    (self.msg != previous_error).then(|| std::mem::take(&mut self.msg));
+                let page = if finished {
                     Page::Home
                 } else if self.browser && !self.join.is_empty() {
                     Page::Join
                 } else {
                     Page::Setup
-                },
-            ),
+                };
+                self.reset(page);
+                if let Some(error) = history_error {
+                    self.msg = error;
+                }
+            }
             Click::Difficulty(difficulty) => {
                 self.change_settings(|settings| settings.difficulty = difficulty)
             }
@@ -1521,17 +1546,19 @@ fn draw_match(
             });
         }
     }
-    button(
-        parent,
-        font,
-        if view.phase == Phase::Finished {
-            "К списку игр"
-        } else {
-            "Выйти"
-        },
-        Click::Back,
-        false,
-    );
+    if view.phase != Phase::RoundEnd {
+        button(
+            parent,
+            font,
+            if view.phase == Phase::Finished {
+                "К списку игр"
+            } else {
+                "Выйти"
+            },
+            Click::Back,
+            false,
+        );
+    }
 }
 
 fn draw_word(

@@ -26,7 +26,6 @@ impl Record {
             view.phase,
             Phase::RoundEnd | Phase::Finished | Phase::Interrupted
         ) || view.match_id == 0
-            || (view.phase == Phase::Interrupted && view.turn == 0 && view.completed_rounds == 0)
         {
             return None;
         }

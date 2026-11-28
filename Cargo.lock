@@ -2952,7 +2952,6 @@ dependencies = [
  "jni 0.21.1",
  "js-sys",
  "kessel-audio",
- "ndk-context",
  "qrcode",
  "rand 0.9.5",
  "reqwest 0.12.28",

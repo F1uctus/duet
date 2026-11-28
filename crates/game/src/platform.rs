@@ -189,14 +189,16 @@ mod mobile {
     };
 
     fn activity_call(name: &str, signature: &str, args: &[&str]) -> bool {
-        let context = ndk_context::android_context();
-        let Ok(vm) = (unsafe { JavaVM::from_raw(context.vm().cast()) }) else {
+        let Some(activity) = bevy::android::ANDROID_APP.get() else {
+            return false;
+        };
+        let Ok(vm) = (unsafe { JavaVM::from_raw(activity.vm_as_ptr().cast()) }) else {
             return false;
         };
         let Ok(mut env) = vm.attach_current_thread() else {
             return false;
         };
-        let activity = unsafe { JObject::from_raw(context.context() as jobject) };
+        let activity = unsafe { JObject::from_raw(activity.activity_as_ptr() as jobject) };
         let Ok(strings) = args
             .iter()
             .map(|value| env.new_string(value))
