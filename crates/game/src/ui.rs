@@ -548,7 +548,7 @@ fn poll(
                 }
                 state.set_view(snapshot);
             }
-            net::Event::CommandFloor(id) => self.command = self.command.max(id),
+            net::Event::CommandFloor(id) => state.command = state.command.max(id),
             net::Event::Latency(ms) => {
                 state.rtt = ms.min(1000);
             }
