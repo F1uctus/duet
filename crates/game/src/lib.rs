@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 #[serde(default)]
 struct Preferences {
     players: [Profile; 2],
+    dark: bool,
     #[serde(flatten)]
     settings: GameSettings,
     remote: String,
@@ -20,6 +21,7 @@ impl Default for Preferences {
     fn default() -> Self {
         Self {
             players: [Profile::new("", 0), Profile::new("", 1)],
+            dark: false,
             settings: GameSettings::default(),
             remote: option_env!("DUET_REMOTE_ORIGIN").unwrap_or_default().into(),
         }

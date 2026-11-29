@@ -9,19 +9,19 @@ use bevy::{
     },
     prelude::*,
     render::render_resource::{Extent3d, TextureDimension, TextureFormat},
-    text::FontSize,
+    text::{FontSize, LineBreak},
     window::{AppLifecycle, PrimaryWindow},
 };
 use duet_protocol::*;
 use duet_rules::{GameRules, WordGame};
 use web_time::Instant;
 
+#[path = "dictionary_ui.rs"]
+mod dictionary_ui;
+use dictionary_ui::DictionaryEditor;
+
 const INK: Color = Color::srgb_u8(31, 34, 50);
-const MUTED: Color = Color::srgb_u8(88, 89, 105);
 const PAPER: Color = Color::srgb_u8(247, 245, 240);
-const LINE: Color = Color::srgb_u8(225, 224, 232);
-const CARD: Color = Color::srgb_u8(36, 40, 76);
-const ACCENT: Color = Color::srgb_u8(76, 58, 172);
 const MINT: Color = Color::srgb_u8(203, 251, 206);
 const WHITE: Color = Color::WHITE;
 const CORAL: Color = Color::srgb_u8(255, 217, 211);
@@ -35,6 +35,47 @@ const AVATARS: [Color; 8] = [
     Color::srgb_u8(211, 223, 247),
     Color::srgb_u8(222, 234, 187),
 ];
+
+struct Palette {
+    ink: Color,
+    muted: Color,
+    paper: Color,
+    surface: Color,
+    line: Color,
+    card: Color,
+    accent: Color,
+    pass: Color,
+    guess: Color,
+}
+
+const LIGHT: Palette = Palette {
+    ink: INK,
+    muted: Color::srgb_u8(88, 89, 105),
+    paper: PAPER,
+    surface: WHITE,
+    line: Color::srgb_u8(225, 224, 232),
+    card: Color::srgb_u8(36, 40, 76),
+    accent: Color::srgb_u8(76, 58, 172),
+    pass: Color::srgb_u8(242, 218, 220),
+    guess: Color::srgb_u8(191, 236, 202),
+};
+
+const DARK: Palette = Palette {
+    ink: Color::srgb_u8(244, 243, 250),
+    muted: Color::srgb_u8(191, 190, 211),
+    paper: Color::srgb_u8(19, 20, 30),
+    surface: Color::srgb_u8(34, 35, 50),
+    line: Color::srgb_u8(48, 49, 67),
+    card: Color::srgb_u8(45, 42, 78),
+    accent: Color::srgb_u8(101, 77, 198),
+    pass: Color::srgb_u8(103, 53, 66),
+    guess: Color::srgb_u8(31, 91, 65),
+};
+
+struct Skin<'a> {
+    font: &'a Handle<Font>,
+    colors: &'a Palette,
+}
 
 pub struct GameUi;
 
@@ -56,6 +97,7 @@ enum Page {
     Setup,
     Profiles,
     History,
+    Dictionary,
     Join,
     Remote,
     Opening,
@@ -67,6 +109,8 @@ enum Field {
     Profile,
     Invite,
     Remote,
+    Word,
+    WordSearch,
 }
 
 #[derive(Clone, Copy, Component)]
@@ -76,6 +120,11 @@ enum Click {
     Format(Format),
     RoundSize(u8),
     HistoryPage(usize),
+    ToggleTheme,
+    WordPage(usize),
+    ImportWords,
+    RemoveWord(usize),
+    UndoWord,
     Shared,
     Lan,
     Join,
@@ -92,6 +141,8 @@ enum Click {
     Cancel,
     Match(Action),
     Back,
+    ConfirmExit,
+    KeepPlaying,
 }
 
 #[derive(Component)]
@@ -109,6 +160,7 @@ struct State {
     prefs: Preferences,
     history: History,
     history_page: usize,
+    dictionary: DictionaryEditor,
     selected: usize,
     join: String,
     edit: Option<Field>,
@@ -116,6 +168,8 @@ struct State {
     inline_edit: bool,
     dirty: bool,
     wide: bool,
+    viewport: Vec2,
+    confirm_exit: bool,
     msg: String,
     origin: Instant,
     epoch_ms: u64,
@@ -146,6 +200,7 @@ impl Default for State {
             prefs: platform::load(),
             history: platform::load_history(),
             history_page: 0,
+            dictionary: DictionaryEditor::load(),
             selected: 0,
             join: invite.unwrap_or_default(),
             edit: None,
@@ -153,6 +208,8 @@ impl Default for State {
             inline_edit: false,
             dirty: true,
             wide: false,
+            viewport: Vec2::ZERO,
+            confirm_exit: false,
             msg: String::new(),
             origin: Instant::now(),
             epoch_ms: platform::unix_ms(),
@@ -190,6 +247,7 @@ impl State {
         self.rtt = 0;
         self.offline = false;
         self.edit = None;
+        self.confirm_exit = false;
         self.msg.clear();
         self.page = page;
         if page == Page::Join {
@@ -200,7 +258,7 @@ impl State {
 
     fn persist(&mut self) {
         if let Err(error) = platform::save(&self.prefs) {
-            self.msg = format!("Не удалось сохранить профиль. {error}");
+            self.msg = format!("Не удалось сохранить настройки. {error}");
         }
         self.dirty = true;
     }
@@ -291,6 +349,9 @@ impl State {
     }
 
     fn select(&mut self, action: Click) {
+        if self.confirm_exit && !matches!(action, Click::ConfirmExit | Click::KeepPlaying) {
+            return;
+        }
         self.dirty = true;
         self.msg.clear();
         match action {
@@ -304,7 +365,16 @@ impl State {
                 }
                 self.edit = None;
             }
-            Click::Back => {
+            Click::Back
+                if self.page == Page::Game
+                    && self.view.as_ref().is_some_and(|view| {
+                        !matches!(view.phase, Phase::Finished | Phase::Interrupted)
+                    }) =>
+            {
+                self.confirm_exit = true;
+            }
+            Click::KeepPlaying => self.confirm_exit = false,
+            Click::Back | Click::ConfirmExit => {
                 let finished = self
                     .view
                     .as_ref()
@@ -333,9 +403,22 @@ impl State {
                 self.change_settings(|settings| settings.set_round_size(size))
             }
             Click::HistoryPage(index) => self.history_page = index,
+            Click::ToggleTheme => {
+                self.prefs.dark = !self.prefs.dark;
+                platform::set_dark_theme(self.prefs.dark);
+                self.persist();
+            }
+            Click::WordPage(index) => self.dictionary.page = index,
+            Click::ImportWords => platform::pick_words(),
+            Click::RemoveWord(index) => self.remove_word(index),
+            Click::UndoWord => self.undo_word(),
             Click::Shared => {
+                if !self.enough_words() {
+                    return;
+                }
                 self.reset(Page::Game);
                 let mut game = WordGame::new(Mode::Shared, self.prefs.settings, platform::seed())
+                    .with_dictionary(self.dictionary.custom.clone())
                     .with_identity(format!("local-{:016x}", platform::seed()));
                 let now = self.now();
                 for seat in Seat::ALL {
@@ -346,6 +429,9 @@ impl State {
                 self.command(Action::StartMatch);
             }
             Click::Lan => {
+                if !self.enough_words() {
+                    return;
+                }
                 self.network_action = Some(action);
                 platform::network();
             }
@@ -360,6 +446,9 @@ impl State {
                 }
             }
             Click::Remote => {
+                if !self.enough_words() {
+                    return;
+                }
                 if !self.browser && url::Url::parse(&self.prefs.remote).is_err() {
                     self.msg = "Укажите HTTPS-адрес сервера комнаты".into();
                 } else {
@@ -418,6 +507,17 @@ impl State {
             .as_ref()
             .map_or(self.prefs.settings, |view| view.settings);
         change(&mut settings);
+        if let Some(view) = &self.view
+            && view
+                .dictionary_size
+                .is_some_and(|len| len < settings.word_count())
+        {
+            self.msg = format!(
+                "Для такого режима нужно минимум {} слов.",
+                settings.word_count()
+            );
+            return;
+        }
         self.prefs.settings = settings;
         self.persist();
         if self.view.is_some() {
@@ -431,11 +531,15 @@ impl State {
             Field::Profile => self.prefs.players[self.selected].name.clone(),
             Field::Invite => self.join.clone(),
             Field::Remote => self.prefs.remote.clone(),
+            Field::Word => String::new(),
+            Field::WordSearch => self.dictionary.filter.clone(),
         };
         let title = match field {
             Field::Profile => "Имя игрока",
             Field::Invite => "Ссылка на комнату",
             Field::Remote => "Адрес сервера",
+            Field::Word => "Новое слово",
+            Field::WordSearch => "Найти слово",
         };
         self.inline_edit = !platform::prompt(title, &self.text);
     }
@@ -456,6 +560,11 @@ impl State {
                 self.prefs.remote = value.trim().to_owned();
                 self.persist();
             }
+            Some(Field::Word) => self.add_word(&value),
+            Some(Field::WordSearch) => {
+                self.dictionary.filter = value.trim().to_lowercase();
+                self.dictionary.page = 0;
+            }
             None => {}
         }
     }
@@ -468,15 +577,24 @@ impl State {
         self.connection = match action {
             Click::Join => Some(net::connect(join, prefs.players[0].clone())),
             #[cfg(not(target_arch = "wasm32"))]
-            Click::Lan => Some(net::create_lan(prefs.settings, prefs.players[0].clone())),
+            Click::Lan => Some(net::create_lan(
+                prefs.settings,
+                self.dictionary.custom.clone(),
+                prefs.players[0].clone(),
+            )),
             #[cfg(not(target_arch = "wasm32"))]
             Click::Remote => Some(net::create_remote(
                 prefs.remote,
                 prefs.settings,
+                self.dictionary.custom.clone(),
                 prefs.players[0].clone(),
             )),
             #[cfg(target_arch = "wasm32")]
-            Click::Remote => Some(net::create_remote(prefs.settings, prefs.players[0].clone())),
+            Click::Remote => Some(net::create_remote(
+                prefs.settings,
+                self.dictionary.custom.clone(),
+                prefs.players[0].clone(),
+            )),
             _ => None,
         };
     }
@@ -491,15 +609,52 @@ impl State {
             view.remaining_ms.saturating_sub(elapsed).div_ceil(1000)
         })
     }
+
+    fn action_buttons(&self) -> bool {
+        self.page == Page::Game
+            && !self.offline
+            && self
+                .view
+                .as_ref()
+                .is_some_and(|view| view.phase == Phase::Playing && view.seat == view.active)
+    }
+
+    fn compact_turn(&self) -> bool {
+        self.page == Page::Game && self.viewport.y < 720.0
+    }
+
+    fn horizontal_padding(&self) -> f32 {
+        if self.wide {
+            32.0
+        } else if self.viewport.x < 350.0 {
+            14.0
+        } else {
+            22.0
+        }
+    }
+
+    fn content_width(&self) -> f32 {
+        if self.wide {
+            930.0
+        } else if self.action_buttons() {
+            self.viewport.x
+        } else {
+            620.0
+        }
+    }
 }
 
 fn setup(mut commands: Commands, mut fonts: ResMut<Assets<Font>>, mut state: ResMut<State>) {
     #[cfg(all(target_os = "ios", target_abi = "sim"))]
     if std::env::args().any(|arg| arg == "--qa-layout") {
+        state.prefs.settings = GameSettings::default();
         state.prefs.settings.format = Format::Rounds;
+        state.dictionary.custom = None;
+        state.prefs.dark = false;
         state.select(Click::Shared);
         state.command(Action::StartTurn);
     }
+    platform::set_dark_theme(state.prefs.dark);
     let _ = &mut state;
     let bytes = include_bytes!("../../../assets/NotoSans-Regular.ttf").to_vec();
     let font = fonts.add(Font::from_bytes(bytes));
@@ -521,7 +676,14 @@ fn keyboard(
     mut state: ResMut<State>,
 ) {
     for key in keys.read() {
-        if !state.inline_edit || key.state != ButtonState::Pressed {
+        if key.state != ButtonState::Pressed {
+            continue;
+        }
+        if state.confirm_exit && key.logical_key == Key::Escape {
+            state.select(Click::KeepPlaying);
+            continue;
+        }
+        if !state.inline_edit {
             continue;
         }
         let limit: usize = if state.edit == Some(Field::Profile) {
@@ -588,6 +750,10 @@ fn poll(
     for event in platform::take_events() {
         match event {
             platform::Event::Text(result) => state.finish_edit(result),
+            platform::Event::WordFile(result) if state.page == Page::Dictionary => {
+                state.import_words(result);
+            }
+            platform::Event::WordFile(_) => {}
             #[cfg(target_arch = "wasm32")]
             platform::Event::Invitation(url) => {
                 state.reset(Page::Join);
@@ -716,9 +882,10 @@ fn timer(state: Res<State>, timers: Query<&mut Text, With<TimeText>>) {
 }
 
 fn layout(window: Single<&Window, With<PrimaryWindow>>, mut state: ResMut<State>) {
-    let wide = window.width() >= 680.0 && window.width() > window.height();
-    if state.wide != wide {
-        state.wide = wide;
+    let viewport = Vec2::new(window.width(), window.height());
+    if state.viewport != viewport {
+        state.viewport = viewport;
+        state.wide = viewport.x >= 580.0 && viewport.x > viewport.y;
         state.dirty = true;
     }
 }
@@ -770,6 +937,7 @@ fn rebuild(
     mut commands: Commands,
     mut state: ResMut<State>,
     font: Res<UiFont>,
+    mut clear: ResMut<ClearColor>,
     prior: Query<Entity, With<Content>>,
 ) {
     if !state.dirty {
@@ -779,43 +947,108 @@ fn rebuild(
     for entity in prior {
         commands.entity(entity).despawn();
     }
-    let font = &font.0;
+    let colors = if state.prefs.dark { &DARK } else { &LIGHT };
+    clear.0 = colors.paper;
+    let skin = Skin {
+        font: &font.0,
+        colors,
+    };
+    let side = state.horizontal_padding();
+    let is_game = state.page == Page::Game;
+    let top = if cfg!(target_os = "ios") {
+        if state.compact_turn() && state.wide {
+            23.0
+        } else {
+            46.0
+        }
+    } else if state.compact_turn() {
+        15.0
+    } else {
+        29.0
+    };
     commands
         .spawn((
             Content,
-            Scroller,
-            BackgroundColor(PAPER),
+            BackgroundColor(colors.paper),
             Node {
                 width: percent(100),
                 height: percent(100),
-                justify_content: JustifyContent::Center,
-                overflow: Overflow::scroll_y(),
                 ..default()
             },
         ))
-        .with_children(|parent| {
-            parent
-                .spawn(Node {
+        .with_children(|root| {
+            root.spawn((
+                Scroller,
+                Node {
                     width: percent(100),
-                    max_width: px(if state.wide { 930 } else { 620 }),
-                    flex_direction: FlexDirection::Column,
-                    flex_shrink: 0.0,
-                    padding: UiRect {
-                        left: px(if state.wide { 32 } else { 22 }),
-                        right: px(if state.wide { 32 } else { 22 }),
-                        top: px(if cfg!(target_os = "ios") { 46 } else { 29 }),
-                        bottom: px(28),
-                    },
-                    row_gap: px(12),
+                    height: percent(100),
+                    justify_content: JustifyContent::Center,
+                    align_items: AlignItems::FlexStart,
+                    overflow: Overflow::scroll_y(),
                     ..default()
-                })
-                .with_children(|page| draw_page(page, font, &state));
+                },
+            ))
+            .with_children(|parent| {
+                parent
+                    .spawn(Node {
+                        width: percent(100),
+                        max_width: px(state.content_width()),
+                        min_height: if is_game {
+                            px(state.viewport.y)
+                        } else {
+                            Val::Auto
+                        },
+                        flex_direction: FlexDirection::Column,
+                        flex_shrink: 0.0,
+                        padding: UiRect {
+                            left: px(side),
+                            right: px(side),
+                            top: px(top),
+                            bottom: px(28),
+                        },
+                        row_gap: px(if state.compact_turn() && state.wide {
+                            8
+                        } else {
+                            12
+                        }),
+                        ..default()
+                    })
+                    .with_children(|page| draw_page(page, &skin, &state));
+            });
+            if state.confirm_exit {
+                root.spawn((
+                    Node {
+                        position_type: PositionType::Absolute,
+                        width: percent(100),
+                        height: percent(100),
+                        justify_content: JustifyContent::Center,
+                        align_items: AlignItems::Center,
+                        padding: UiRect::all(px(20)),
+                        ..default()
+                    },
+                    BackgroundColor(Color::srgba(0., 0., 0., 0.65)),
+                    bevy::ui::FocusPolicy::Block,
+                ))
+                .with_children(|overlay| {
+                    panel(overlay, skin.colors.surface, |dialog| {
+                        title(dialog, &skin, "Выйти из игры?");
+                        button(dialog, &skin, "Продолжить игру", Click::KeepPlaying, true);
+                        button(
+                            dialog,
+                            &skin,
+                            "Подтвердить выход",
+                            Click::ConfirmExit,
+                            false,
+                        );
+                    });
+                });
+            }
         });
 }
 
 fn text(
     parent: &mut ChildSpawnerCommands,
-    font: &Handle<Font>,
+    skin: &Skin<'_>,
     value: impl Into<String>,
     size: f32,
     color: Color,
@@ -823,17 +1056,18 @@ fn text(
     parent.spawn((
         Text::new(value.into()),
         TextFont {
-            font: font.clone().into(),
+            font: skin.font.clone().into(),
             font_size: FontSize::Px(size),
             ..default()
         },
         TextColor(color),
+        TextLayout::linebreak(LineBreak::WordOrCharacter),
     ));
 }
 
 fn button(
     parent: &mut ChildSpawnerCommands,
-    font: &Handle<Font>,
+    skin: &Skin<'_>,
     label: &str,
     action: Click,
     primary: bool,
@@ -850,9 +1084,21 @@ fn button(
                 border_radius: BorderRadius::all(px(15)),
                 ..default()
             },
-            BackgroundColor(if primary { ACCENT } else { LINE }),
+            BackgroundColor(if primary {
+                skin.colors.accent
+            } else {
+                skin.colors.line
+            }),
         ))
-        .with_children(|child| text(child, font, label, 19.0, if primary { WHITE } else { INK }));
+        .with_children(|child| {
+            text(
+                child,
+                skin,
+                label,
+                19.0,
+                if primary { WHITE } else { skin.colors.ink },
+            )
+        });
 }
 
 fn row(parent: &mut ChildSpawnerCommands, build: impl FnOnce(&mut ChildSpawnerCommands)) {
@@ -885,11 +1131,11 @@ fn panel(
         .with_children(build);
 }
 
-fn title(parent: &mut ChildSpawnerCommands, font: &Handle<Font>, title: &str) {
-    text(parent, font, title, 34.0, INK);
+fn title(parent: &mut ChildSpawnerCommands, skin: &Skin<'_>, title: &str) {
+    text(parent, skin, title, 34.0, skin.colors.ink);
 }
-fn body(parent: &mut ChildSpawnerCommands, font: &Handle<Font>, body: impl Into<String>) {
-    text(parent, font, body, 17.0, MUTED);
+fn body(parent: &mut ChildSpawnerCommands, skin: &Skin<'_>, body: impl Into<String>) {
+    text(parent, skin, body, 17.0, skin.colors.muted);
 }
 fn profile_name(state: &State, player: usize) -> String {
     state.prefs.players[player]
@@ -903,84 +1149,109 @@ fn name(snapshot: &Snapshot, seat: Seat) -> &str {
         .map_or("Игрок", |profile| profile.name.as_str())
 }
 
-fn draw_page(parent: &mut ChildSpawnerCommands, font: &Handle<Font>, state: &State) {
+fn draw_page(parent: &mut ChildSpawnerCommands, skin: &Skin<'_>, state: &State) {
     if state.inline_edit {
         title(
             parent,
-            font,
+            skin,
             match state.edit {
                 Some(Field::Profile) => "Имя игрока",
                 Some(Field::Remote) => "Адрес сервера",
+                Some(Field::Word) => "Новое слово",
+                Some(Field::WordSearch) => "Найти слово",
                 _ => "Ссылка на комнату",
             },
         );
-        panel(parent, WHITE, |child| {
-            text(child, font, format!("{}▏", state.text), 21.0, INK)
+        panel(parent, skin.colors.surface, |child| {
+            text(
+                child,
+                skin,
+                format!("{}▏", state.text),
+                21.0,
+                skin.colors.ink,
+            )
         });
-        body(parent, font, "Введите текст. Ctrl+V вставляет из буфера.");
+        body(parent, skin, "Введите текст. Ctrl+V вставляет из буфера.");
         row(parent, |child| {
-            button(child, font, "Сохранить", Click::Submit, true);
-            button(child, font, "Отмена", Click::Cancel, false);
+            button(child, skin, "Сохранить", Click::Submit, true);
+            button(child, skin, "Отмена", Click::Cancel, false);
         });
         return;
     }
     match state.page {
         Page::Home => {
-            title(parent, font, "Игры на двоих");
-            panel(parent, CARD, |child| {
-                text(child, font, "Угадай слово", 35.0, WHITE);
-                text(child, font, "2 игрока · 2 режима", 18.0, MINT);
+            panel(parent, skin.colors.card, |child| {
+                text(child, skin, "Угадай слово", 35.0, WHITE);
+                text(child, skin, "2 игрока · 2 режима", 18.0, MINT);
                 text(
                     child,
-                    font,
+                    skin,
                     "Объясняйте слова по очереди или целыми раундами.",
                     19.0,
                     WHITE,
                 );
             });
-            button(parent, font, "Играть", Click::Page(Page::Setup), true);
+            button(parent, skin, "Играть", Click::Page(Page::Setup), true);
             button(
                 parent,
-                font,
+                skin,
                 "Присоединиться",
                 Click::Page(Page::Join),
                 false,
             );
-            button(parent, font, "Профили", Click::Page(Page::Profiles), false);
+            button(parent, skin, "Профили", Click::Page(Page::Profiles), false);
             button(
                 parent,
-                font,
+                skin,
                 "История игр",
                 Click::Page(Page::History),
                 false,
             );
+            button(
+                parent,
+                skin,
+                if state.prefs.dark {
+                    "Светлая тема"
+                } else {
+                    "Тёмная тема"
+                },
+                Click::ToggleTheme,
+                false,
+            );
         }
         Page::Setup => {
-            title(parent, font, "Угадай слово");
-            settings_controls(parent, font, state.prefs.settings);
-            panel(parent, WHITE, |child| {
+            title(parent, skin, "Угадай слово");
+            settings_controls(parent, skin, state.prefs.settings);
+            button(
+                parent,
+                skin,
+                "Словарь",
+                Click::Page(Page::Dictionary),
+                false,
+            );
+            panel(parent, skin.colors.surface, |child| {
                 body(
                     child,
-                    font,
+                    skin,
                     format!("{} и {}", profile_name(state, 0), profile_name(state, 1)),
                 );
                 button(
                     child,
-                    font,
+                    skin,
                     "Выбрать имена и аватары",
                     Click::Page(Page::Profiles),
                     false,
                 );
             });
             if state.browser {
-                button(parent, font, "Создать комнату", Click::Remote, true);
-                button(parent, font, "Один экран", Click::Shared, false);
+                button(parent, skin, "Создать комнату", Click::Remote, true);
+                button(parent, skin, "Один экран", Click::Shared, false);
             } else {
-                button(parent, font, "Один телефон", Click::Shared, true);
-                button(parent, font, "Создать комнату рядом", Click::Lan, false);
+                button(parent, skin, "Один телефон", Click::Shared, true);
+                button(parent, skin, "Создать комнату рядом", Click::Lan, false);
                 button(
                     parent,
-                    font,
+                    skin,
                     "Создать удалённую комнату",
                     Click::Page(Page::Remote),
                     false,
@@ -988,20 +1259,20 @@ fn draw_page(parent: &mut ChildSpawnerCommands, font: &Handle<Font>, state: &Sta
             }
             button(
                 parent,
-                font,
+                skin,
                 "Присоединиться",
                 Click::Page(Page::Join),
                 false,
             );
-            button(parent, font, "К списку игр", Click::Page(Page::Home), false);
+            button(parent, skin, "К списку игр", Click::Page(Page::Home), false);
         }
         Page::Profiles => {
-            title(parent, font, "Профили");
+            title(parent, skin, "Профили");
             row(parent, |child| {
                 for index in 0..2 {
                     button(
                         child,
-                        font,
+                        skin,
                         &profile_name(state, index),
                         Click::Pick(index),
                         state.selected == index,
@@ -1010,12 +1281,12 @@ fn draw_page(parent: &mut ChildSpawnerCommands, font: &Handle<Font>, state: &Sta
             });
             button(
                 parent,
-                font,
+                skin,
                 "Изменить имя",
                 Click::Edit(Field::Profile),
                 true,
             );
-            body(parent, font, "Выберите аватар");
+            body(parent, skin, "Выберите аватар");
             row(parent, |child| {
                 for (index, color) in AVATARS.into_iter().enumerate() {
                     let current = state.prefs.players[state.selected].avatar as usize == index;
@@ -1033,34 +1304,35 @@ fn draw_page(parent: &mut ChildSpawnerCommands, font: &Handle<Font>, state: &Sta
                                 ..default()
                             },
                             BackgroundColor(color),
-                            BorderColor::all(ACCENT),
+                            BorderColor::all(skin.colors.accent),
                         ))
                         .with_children(|child| {
-                            text(child, font, (index + 1).to_string(), 19.0, INK)
+                            text(child, skin, (index + 1).to_string(), 19.0, INK)
                         });
                 }
             });
-            button(parent, font, "Готово", Click::Page(Page::Setup), false);
+            button(parent, skin, "Готово", Click::Page(Page::Setup), false);
         }
-        Page::History => draw_history(parent, font, state),
+        Page::History => draw_history(parent, skin, state),
+        Page::Dictionary => dictionary_ui::draw(parent, skin, state),
         Page::Join => {
-            title(parent, font, "Войти в комнату");
+            title(parent, skin, "Войти в комнату");
             if !state.browser {
-                button(parent, font, "Сканировать QR", Click::Scan, true);
+                button(parent, skin, "Сканировать QR", Click::Scan, true);
             }
             if state.join.is_empty() {
                 body(
                     parent,
-                    font,
+                    skin,
                     "Откройте ссылку ведущего или вставьте её сюда.",
                 );
             } else {
-                body(parent, font, "Приглашение готово");
+                body(parent, skin, "Приглашение готово");
             }
             if !state.browser || state.join.is_empty() {
                 button(
                     parent,
-                    font,
+                    skin,
                     "Ввести ссылку",
                     Click::Edit(Field::Invite),
                     false,
@@ -1068,32 +1340,32 @@ fn draw_page(parent: &mut ChildSpawnerCommands, font: &Handle<Font>, state: &Sta
             }
             body(
                 parent,
-                font,
+                skin,
                 format!("Имя в комнате · {}", profile_name(state, 0)),
             );
             button(
                 parent,
-                font,
+                skin,
                 "Изменить имя",
                 Click::Edit(Field::Profile),
                 false,
             );
             button(
                 parent,
-                font,
+                skin,
                 &format!("Аватар {}", state.prefs.players[0].avatar + 1),
                 Click::NextAvatar,
                 false,
             );
             if !state.join.is_empty() {
-                button(parent, font, "Присоединиться", Click::Join, true);
+                button(parent, skin, "Присоединиться", Click::Join, true);
             }
             if !state.browser {
-                button(parent, font, "Назад", Click::Page(Page::Setup), false);
+                button(parent, skin, "Назад", Click::Page(Page::Setup), false);
             } else {
                 button(
                     parent,
-                    font,
+                    skin,
                     "История игр",
                     Click::Page(Page::History),
                     false,
@@ -1101,10 +1373,10 @@ fn draw_page(parent: &mut ChildSpawnerCommands, font: &Handle<Font>, state: &Sta
             }
         }
         Page::Remote => {
-            title(parent, font, "Удалённая игра");
+            title(parent, skin, "Удалённая игра");
             body(
                 parent,
-                font,
+                skin,
                 if state.prefs.remote.is_empty() {
                     "Введите адрес сервера комнаты"
                 } else {
@@ -1113,30 +1385,33 @@ fn draw_page(parent: &mut ChildSpawnerCommands, font: &Handle<Font>, state: &Sta
             );
             button(
                 parent,
-                font,
+                skin,
                 "Адрес сервера",
                 Click::Edit(Field::Remote),
                 false,
             );
-            button(parent, font, "Создать комнату", Click::Remote, true);
-            button(parent, font, "Назад", Click::Page(Page::Setup), false);
+            button(parent, skin, "Создать комнату", Click::Remote, true);
+            button(parent, skin, "Назад", Click::Page(Page::Setup), false);
         }
         Page::Opening => {
-            title(parent, font, "Подключение…");
-            button(parent, font, "Отмена", Click::Back, false);
+            title(parent, skin, "Подключение…");
+            button(parent, skin, "Отмена", Click::Back, false);
         }
         Page::Game => {
             if state.offline {
-                title(parent, font, "Восстанавливаем связь");
-                body(parent, font, "Ход продолжится после переподключения.");
-                button(parent, font, "Выйти", Click::Back, false);
+                title(parent, skin, "Восстанавливаем связь");
+                body(parent, skin, "Ход продолжится после переподключения.");
             } else if let Some(view) = &state.view {
-                draw_match(parent, font, state, view);
+                draw_match(parent, skin, state, view);
             }
+            if !state.msg.is_empty() {
+                body(parent, skin, &state.msg);
+            }
+            draw_match_footer(parent, skin, state);
         }
     }
-    if !state.msg.is_empty() {
-        body(parent, font, &state.msg);
+    if !matches!(state.page, Page::Game | Page::Dictionary) && !state.msg.is_empty() {
+        body(parent, skin, &state.msg);
     }
 }
 
@@ -1147,16 +1422,12 @@ fn format_label(format: Format) -> &'static str {
     }
 }
 
-fn settings_controls(
-    parent: &mut ChildSpawnerCommands,
-    font: &Handle<Font>,
-    settings: GameSettings,
-) {
+fn settings_controls(parent: &mut ChildSpawnerCommands, skin: &Skin<'_>, settings: GameSettings) {
     row(parent, |child| {
         for format in [Format::Alternating, Format::Rounds] {
             button(
                 child,
-                font,
+                skin,
                 format_label(format),
                 Click::Format(format),
                 settings.format == format,
@@ -1164,12 +1435,12 @@ fn settings_controls(
         }
     });
     if settings.format == Format::Rounds {
-        body(parent, font, "Слов в раунде");
+        body(parent, skin, "Слов в раунде");
         row(parent, |child| {
             for size in ROUND_SIZES {
                 button(
                     child,
-                    font,
+                    skin,
                     &size.to_string(),
                     Click::RoundSize(size),
                     settings.word_count() == usize::from(size),
@@ -1179,7 +1450,7 @@ fn settings_controls(
     }
     body(
         parent,
-        font,
+        skin,
         if settings.format == Format::Rounds {
             "Сложность · время на раунд"
         } else {
@@ -1192,7 +1463,7 @@ fn settings_controls(
             preview.difficulty = option;
             button(
                 child,
-                font,
+                skin,
                 &format!("{} с", preview.seconds()),
                 Click::Difficulty(option),
                 settings.difficulty == option,
@@ -1201,41 +1472,44 @@ fn settings_controls(
     });
 }
 
-fn draw_history(parent: &mut ChildSpawnerCommands, font: &Handle<Font>, state: &State) {
-    title(parent, font, "История игр");
-    button(parent, font, "К списку игр", Click::Page(Page::Home), false);
+fn draw_history(parent: &mut ChildSpawnerCommands, skin: &Skin<'_>, state: &State) {
+    title(parent, skin, "История игр");
+    button(parent, skin, "К списку игр", Click::Page(Page::Home), false);
     let pages = state.history.page_count();
     if pages == 0 {
-        body(parent, font, "Здесь появятся результаты сыгранных партий.");
+        body(parent, skin, "Здесь появятся результаты сыгранных партий.");
         return;
     }
     let page = state.history_page.min(pages - 1);
     if pages > 1 {
         row(parent, |child| {
             if page > 0 {
-                button(child, font, "Новее", Click::HistoryPage(page - 1), false);
+                button(child, skin, "Новее", Click::HistoryPage(page - 1), false);
             }
             if page + 1 < pages {
-                button(child, font, "Старее", Click::HistoryPage(page + 1), false);
+                button(child, skin, "Старее", Click::HistoryPage(page + 1), false);
             }
         });
-        body(parent, font, format!("Страница {} из {pages}", page + 1));
+        body(parent, skin, format!("Страница {} из {pages}", page + 1));
     }
     for record in state.history.page(page) {
-        panel(parent, WHITE, |child| {
+        panel(parent, skin.colors.surface, |child| {
             text(
                 child,
-                font,
+                skin,
                 format!(
                     "{} · {}",
                     record.title(),
                     format_label(record.settings.format)
                 ),
                 22.0,
-                INK,
+                skin.colors.ink,
             );
-            body(child, font, record.date());
-            body(child, font, record.settings_label());
+            body(child, skin, record.date());
+            body(child, skin, record.settings_label());
+            if let Some(words) = record.dictionary_size {
+                body(child, skin, format!("Свой словарь · {words} слов"));
+            }
             let difficulty = match record.settings.difficulty {
                 Difficulty::Easy => "Легко",
                 Difficulty::Normal => "Обычно",
@@ -1243,7 +1517,7 @@ fn draw_history(parent: &mut ChildSpawnerCommands, font: &Handle<Font>, state: &
             };
             body(
                 child,
-                font,
+                skin,
                 if record.settings.format == Format::Rounds {
                     format!("{difficulty} · Сыграно раундов: {}", record.rounds)
                 } else {
@@ -1254,13 +1528,13 @@ fn draw_history(parent: &mut ChildSpawnerCommands, font: &Handle<Font>, state: &
                 let i = seat.index();
                 text(
                     child,
-                    font,
+                    skin,
                     format!(
                         "{} · отгадано {} · пасов {}",
                         record.players[i].name, record.guesses[i], record.passes[i]
                     ),
                     17.0,
-                    INK,
+                    skin.colors.ink,
                 );
             }
             let status = match record.phase {
@@ -1271,22 +1545,18 @@ fn draw_history(parent: &mut ChildSpawnerCommands, font: &Handle<Font>, state: &
                 Phase::Interrupted => "Матч прерван".into(),
                 _ => "Промежуточный итог".into(),
             };
-            body(child, font, status);
+            body(child, skin, status);
         });
     }
 }
 
-fn draw_match(
-    parent: &mut ChildSpawnerCommands,
-    font: &Handle<Font>,
-    state: &State,
-    view: &Snapshot,
-) {
+fn draw_match(parent: &mut ChildSpawnerCommands, skin: &Skin<'_>, state: &State, view: &Snapshot) {
     let rounds = view.settings.format == Format::Rounds;
+    let voice_beside_word = state.wide && state.compact_turn() && view.phase == Phase::Playing;
     if view.phase == Phase::Lobby {
         title(
             parent,
-            font,
+            skin,
             match view.mode {
                 Mode::Lan => "Комната рядом",
                 Mode::Remote => "Удалённая комната",
@@ -1298,7 +1568,7 @@ fn draw_match(
                 Some(profile) => panel(parent, AVATARS[profile.avatar as usize % 8], |child| {
                     text(
                         child,
-                        font,
+                        skin,
                         format!(
                             "{} · {}",
                             profile.name,
@@ -1312,7 +1582,7 @@ fn draw_match(
                         INK,
                     );
                 }),
-                None => body(parent, font, "Ждём второго игрока"),
+                None => body(parent, skin, "Ждём второго игрока"),
             }
         }
         if view.seat == Seat::Host && view.profiles[1].is_none() {
@@ -1329,16 +1599,16 @@ fn draw_match(
             if view.mode == Mode::Lan {
                 body(
                     parent,
-                    font,
+                    skin,
                     "С приложением сканируйте внутри него. Без приложения откройте QR камерой.",
                 );
             }
             if let Some(invite) = &state.invite {
-                button(parent, font, "Скопировать ссылку", Click::Copy, true);
+                button(parent, skin, "Скопировать ссылку", Click::Copy, true);
                 if cfg!(not(any(target_os = "android", target_os = "ios"))) {
                     body(
                         parent,
-                        font,
+                        skin,
                         invite
                             .chars()
                             .collect::<Vec<_>>()
@@ -1351,11 +1621,11 @@ fn draw_match(
             }
         }
         if view.seat == Seat::Host {
-            settings_controls(parent, font, view.settings);
+            settings_controls(parent, skin, view.settings);
             if view.online == [true; 2] && voice_ready(view) {
                 button(
                     parent,
-                    font,
+                    skin,
                     "Начать матч",
                     Click::Match(Action::StartMatch),
                     true,
@@ -1364,7 +1634,7 @@ fn draw_match(
         } else {
             body(
                 parent,
-                font,
+                skin,
                 format!(
                     "{} · {} слов · {} с {}",
                     format_label(view.settings.format),
@@ -1379,10 +1649,10 @@ fn draw_match(
             );
         }
     } else if view.phase == Phase::RoundEnd {
-        title(parent, font, &format!("Итог раунда {}", view.round));
+        title(parent, skin, &format!("Итог раунда {}", view.round));
         body(
             parent,
-            font,
+            skin,
             format!(
                 "{} · отгадано {} из {}",
                 name(view, view.active.other()),
@@ -1391,24 +1661,24 @@ fn draw_match(
             ),
         );
         for seat in Seat::ALL {
-            panel(parent, WHITE, |child| {
+            panel(parent, skin.colors.surface, |child| {
                 text(
                     child,
-                    font,
+                    skin,
                     format!(
                         "{} · всего отгадано {}",
                         name(view, seat),
                         view.guesses[seat.index()]
                     ),
                     21.0,
-                    INK,
+                    skin.colors.ink,
                 );
             });
         }
         if view.online == [true; 2] && voice_ready(view) {
             button(
                 parent,
-                font,
+                skin,
                 "Следующий раунд",
                 Click::Match(Action::NextRound),
                 true,
@@ -1416,7 +1686,7 @@ fn draw_match(
         }
         button(
             parent,
-            font,
+            skin,
             "Завершить матч",
             Click::Match(Action::FinishMatch),
             false,
@@ -1424,17 +1694,17 @@ fn draw_match(
     } else if view.phase == Phase::Finished {
         title(
             parent,
-            font,
+            skin,
             &view
                 .winner
                 .map(|winner| format!("Победитель — {}", name(view, winner)))
                 .unwrap_or_else(|| "Ничья".into()),
         );
         for seat in Seat::ALL {
-            panel(parent, WHITE, |child| {
+            panel(parent, skin.colors.surface, |child| {
                 text(
                     child,
-                    font,
+                    skin,
                     if rounds {
                         format!(
                             "{} · отгадано {}",
@@ -1445,7 +1715,7 @@ fn draw_match(
                         format!("{} · пасов {}", name(view, seat), view.passes[seat.index()])
                     },
                     21.0,
-                    INK,
+                    skin.colors.ink,
                 )
             });
         }
@@ -1453,19 +1723,19 @@ fn draw_match(
             && view.online == [true; 2]
             && voice_ready(view)
         {
-            button(parent, font, "Реванш", Click::Match(Action::Rematch), true);
+            button(parent, skin, "Реванш", Click::Match(Action::Rematch), true);
         }
     } else if view.phase == Phase::Interrupted {
-        title(parent, font, "Матч прерван");
+        title(parent, skin, "Матч прерван");
         body(
             parent,
-            font,
+            skin,
             "Второй игрок вышел или связь не восстановилась.",
         );
     } else {
         body(
             parent,
-            font,
+            skin,
             if rounds {
                 format!(
                     "Раунд {} · слово {} из {}",
@@ -1496,28 +1766,37 @@ fn draw_match(
                         })
                         .with_children(|column| {
                             if main_side {
-                                draw_word(column, font, state, view);
+                                draw_word(column, skin, state, view);
                             } else {
-                                draw_turn_controls(column, font, view);
+                                draw_turn_controls(column, skin, state, view);
+                                if voice_beside_word {
+                                    draw_voice(column, skin, state, view);
+                                }
                             }
                         });
                     }
                 });
         } else {
-            draw_word(parent, font, state, view);
-            draw_turn_controls(parent, font, view);
+            draw_word(parent, skin, state, view);
+            draw_turn_controls(parent, skin, state, view);
         }
     }
+    if !voice_beside_word {
+        draw_voice(parent, skin, state, view);
+    }
+}
+
+fn draw_voice(parent: &mut ChildSpawnerCommands, skin: &Skin<'_>, state: &State, view: &Snapshot) {
     if view.mode == Mode::Remote && view.online == [true; 2] && view.phase != Phase::Interrupted {
         if view.external_votes == [true; 2] {
-            body(parent, font, "Внешний звонок согласован обоими");
+            body(parent, skin, "Внешний звонок согласован обоими");
         } else {
             let status = view.voice[view.seat.index()];
             row(parent, |child| {
                 if status == VoiceState::Live {
                     button(
                         child,
-                        font,
+                        skin,
                         if state.muted {
                             "Включить микрофон"
                         } else {
@@ -1529,7 +1808,7 @@ fn draw_match(
                 } else {
                     button(
                         child,
-                        font,
+                        skin,
                         if status == VoiceState::Connecting {
                             "Переподключить голос"
                         } else {
@@ -1545,7 +1824,7 @@ fn draw_match(
                 ) {
                     button(
                         child,
-                        font,
+                        skin,
                         if view.external_votes[view.seat.index()] {
                             "Ждём согласия · отменить"
                         } else {
@@ -1560,47 +1839,122 @@ fn draw_match(
             });
         }
     }
-    if view.phase != Phase::RoundEnd {
-        button(
-            parent,
-            font,
-            if view.phase == Phase::Finished {
-                "К списку игр"
-            } else {
-                "Выйти"
-            },
-            Click::Back,
-            false,
-        );
+}
+
+fn draw_match_footer(parent: &mut ChildSpawnerCommands, skin: &Skin<'_>, state: &State) {
+    let gap = 12.0;
+    let has_actions = state.action_buttons();
+    let footer_gap = if state.compact_turn() { 10.0 } else { 20.0 };
+    if has_actions {
+        let width = state.content_width().min(state.viewport.x) - 2.0 * state.horizontal_padding();
+        let lower_half_space = state.viewport.y * 0.5 - 28.0 - 49.0 - footer_gap - gap;
+        let side = ((width - gap) * 0.5)
+            .min(lower_half_space.max(72.0))
+            .max(1.0);
+        parent
+            .spawn(Node {
+                column_gap: px(gap),
+                margin: UiRect::top(Val::Auto),
+                justify_content: JustifyContent::Center,
+                flex_shrink: 0.0,
+                ..default()
+            })
+            .with_children(|actions| {
+                for (label, action, color) in [
+                    ("Пас", Action::Pass, skin.colors.pass),
+                    ("Угадано", Action::Guessed, skin.colors.guess),
+                ] {
+                    actions
+                        .spawn((
+                            Button,
+                            Click::Match(action),
+                            BackgroundColor(color),
+                            Node {
+                                width: px(side),
+                                height: px(side),
+                                flex_shrink: 0.0,
+                                align_items: AlignItems::Center,
+                                justify_content: JustifyContent::Center,
+                                border_radius: BorderRadius::all(px(20)),
+                                ..default()
+                            },
+                        ))
+                        .with_children(|child| {
+                            text(
+                                child,
+                                skin,
+                                label,
+                                if side < 125.0 { 18.0 } else { 24.0 },
+                                skin.colors.ink,
+                            )
+                        });
+                }
+            });
+    }
+    if let Some(view) = &state.view {
+        parent
+            .spawn(Node {
+                flex_direction: FlexDirection::Column,
+                margin: UiRect::top(if has_actions {
+                    px(footer_gap)
+                } else {
+                    Val::Auto
+                }),
+                flex_shrink: 0.0,
+                ..default()
+            })
+            .with_children(|footer| {
+                button(
+                    footer,
+                    skin,
+                    if view.phase == Phase::Finished {
+                        "К списку игр"
+                    } else {
+                        "Выйти"
+                    },
+                    Click::Back,
+                    false,
+                )
+            });
     }
 }
 
-fn draw_word(
-    parent: &mut ChildSpawnerCommands,
-    font: &Handle<Font>,
-    state: &State,
-    view: &Snapshot,
-) {
+fn draw_word(parent: &mut ChildSpawnerCommands, skin: &Skin<'_>, state: &State, view: &Snapshot) {
     let rounds = view.settings.format == Format::Rounds;
-    panel(parent, CARD, |child| {
-        text(
-            child,
-            font,
-            format!("{} · объясняет", name(view, view.active)),
-            21.0,
-            MINT,
-        );
-        if matches!(view.phase, Phase::Playing | Phase::Paused) {
-            child.spawn((
-                Text::new(state.seconds().to_string()),
-                TextFont {
-                    font: font.clone().into(),
-                    font_size: FontSize::Px(56.0),
+    let compact = state.compact_turn();
+    panel(parent, skin.colors.card, |child| {
+        let header = |header: &mut ChildSpawnerCommands| {
+            text(
+                header,
+                skin,
+                format!("{} · объясняет", name(view, view.active)),
+                if compact { 16.0 } else { 21.0 },
+                MINT,
+            );
+            if matches!(view.phase, Phase::Playing | Phase::Paused) {
+                header.spawn((
+                    Text::new(state.seconds().to_string()),
+                    TextFont {
+                        font: skin.font.clone().into(),
+                        font_size: FontSize::Px(if compact { 32.0 } else { 56.0 }),
+                        ..default()
+                    },
+                    TextColor(WHITE),
+                    TimeText,
+                ));
+            }
+        };
+        if compact {
+            child
+                .spawn(Node {
+                    column_gap: px(10),
+                    justify_content: JustifyContent::SpaceBetween,
+                    align_items: AlignItems::Center,
                     ..default()
-                },
-                TextColor(WHITE),
-                TimeText,
-            ));
+                })
+                .with_children(header);
+        } else {
+            header(child);
         }
         let value = if let Some(word) = &view.word {
             word.to_uppercase()
@@ -1619,19 +1973,19 @@ fn draw_word(
         };
         text(
             child,
-            font,
+            skin,
             value,
             if view.phase == Phase::Playing {
-                37.0
+                if state.compact_turn() { 28.0 } else { 37.0 }
             } else {
                 24.0
             },
             WHITE,
         );
-        if view.phase == Phase::Playing {
+        if view.phase == Phase::Playing && !compact {
             text(
                 child,
-                font,
+                skin,
                 if view.seat == view.active {
                     "Объясни своими словами"
                 } else {
@@ -1644,8 +1998,14 @@ fn draw_word(
     });
 }
 
-fn draw_turn_controls(parent: &mut ChildSpawnerCommands, font: &Handle<Font>, view: &Snapshot) {
+fn draw_turn_controls(
+    parent: &mut ChildSpawnerCommands,
+    skin: &Skin<'_>,
+    state: &State,
+    view: &Snapshot,
+) {
     let rounds = view.settings.format == Format::Rounds;
+    let size = if state.compact_turn() { 32.0 } else { 44.0 };
     for (chunk, initials) in view.initials.chunks(5).enumerate() {
         row(parent, |child| {
             for (column, letter) in initials.iter().enumerate() {
@@ -1654,13 +2014,18 @@ fn draw_turn_controls(parent: &mut ChildSpawnerCommands, font: &Handle<Font>, vi
                     Some(Outcome::Guessed) => MINT,
                     Some(Outcome::Passed | Outcome::TimedOut) => CORAL,
                     None if index == view.turn => AVATARS[0],
-                    None => WHITE,
+                    None => skin.colors.surface,
+                };
+                let ink = if view.outcomes.get(index).is_some() || index == view.turn {
+                    INK
+                } else {
+                    skin.colors.ink
                 };
                 child
                     .spawn((
                         Node {
-                            width: px(44),
-                            height: px(44),
+                            width: px(size),
+                            height: px(size),
                             align_items: AlignItems::Center,
                             justify_content: JustifyContent::Center,
                             border_radius: BorderRadius::all(px(11)),
@@ -1668,14 +2033,14 @@ fn draw_turn_controls(parent: &mut ChildSpawnerCommands, font: &Handle<Font>, vi
                         },
                         BackgroundColor(color),
                     ))
-                    .with_children(|child| text(child, font, letter.to_string(), 23.0, INK));
+                    .with_children(|child| text(child, skin, letter.to_string(), 21.0, ink));
             }
         });
     }
     if view.phase == Phase::Paused {
         body(
             parent,
-            font,
+            skin,
             match view.pause {
                 Some(PauseReason::Voice) => "Голосовая связь прервалась",
                 Some(PauseReason::Background) => "Ход остановлен, пока приложение было свёрнуто",
@@ -1687,7 +2052,7 @@ fn draw_turn_controls(parent: &mut ChildSpawnerCommands, font: &Handle<Font>, vi
         match view.phase {
             Phase::Ready if view.online == [true; 2] && voice_ready(view) => button(
                 parent,
-                font,
+                skin,
                 if rounds {
                     "Начать раунд"
                 } else {
@@ -1698,7 +2063,7 @@ fn draw_turn_controls(parent: &mut ChildSpawnerCommands, font: &Handle<Font>, vi
             ),
             Phase::Paused if view.online == [true; 2] && voice_ready(view) => button(
                 parent,
-                font,
+                skin,
                 if rounds {
                     "Продолжить раунд"
                 } else {
@@ -1707,10 +2072,6 @@ fn draw_turn_controls(parent: &mut ChildSpawnerCommands, font: &Handle<Font>, vi
                 Click::Match(Action::ResumeTurn),
                 true,
             ),
-            Phase::Playing => row(parent, |child| {
-                button(child, font, "Пас", Click::Match(Action::Pass), false);
-                button(child, font, "Угадано", Click::Match(Action::Guessed), true);
-            }),
             _ => {}
         }
     }

@@ -63,7 +63,12 @@ pub fn connect(url: String, profile: Profile) -> Handle {
     handle
 }
 
-pub fn create_remote(base: String, settings: GameSettings, profile: Profile) -> Handle {
+pub fn create_remote(
+    base: String,
+    settings: GameSettings,
+    words: Option<Vec<String>>,
+    profile: Profile,
+) -> Handle {
     let (handle, context) = channels();
     let events = context.events.clone();
     launch(
@@ -79,11 +84,13 @@ pub fn create_remote(base: String, settings: GameSettings, profile: Profile) -> 
             let client = reqwest::Client::builder()
                 .timeout(Duration::from_secs(8))
                 .build()?;
+            let dictionary_size = words.as_ref().map(Vec::len);
             let data: RoomInvite = client
                 .post(base.join("/api/rooms")?)
                 .json(&RoomRequest {
                     version: VERSION,
                     settings,
+                    words,
                 })
                 .send()
                 .await
@@ -91,6 +98,9 @@ pub fn create_remote(base: String, settings: GameSettings, profile: Profile) -> 
                 .error_for_status()?
                 .json()
                 .await?;
+            if data.dictionary_size != dictionary_size {
+                anyhow::bail!("Сервер не поддерживает пользовательский словарь");
+            }
             event(
                 &context.events,
                 Event::Invite(InviteLink::make(&base, &data.room, &data.guest, None)),
@@ -107,14 +117,16 @@ pub fn create_remote(base: String, settings: GameSettings, profile: Profile) -> 
     handle
 }
 
-pub fn create_lan(settings: GameSettings, profile: Profile) -> Handle {
+pub fn create_lan(settings: GameSettings, words: Option<Vec<String>>, profile: Profile) -> Handle {
     let (handle, context) = channels();
     let events = context.events.clone();
     launch(
         async move {
             let address = lan_address()?;
             let hub = Hub::new(Mode::Lan, IceConfig::default());
-            let invite = hub.create(settings).context("Не удалось создать комнату")?;
+            let invite = hub
+                .create_with_dictionary(settings, words)
+                .context("Не удалось создать комнату")?;
             let http = tokio::net::TcpListener::bind((address, 0))
                 .await
                 .context("Доступ к локальной сети")?;

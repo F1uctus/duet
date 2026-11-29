@@ -44,10 +44,11 @@ wasm-bindgen-futures = "0.4"
 js-sys = "0.3"
 gloo-timers = { version = "0.3", features = ["futures"] }
 futures-util.workspace = true
-web-sys = { version = "0.3", features = ["Window", "Document", "Element", "Location", "Storage", "WebSocket", "CloseEvent", "MessageEvent", "Event", "ErrorEvent", "Navigator", "Clipboard", "Request", "RequestInit", "Response", "Headers", "AbortController", "AbortSignal", "HtmlInputElement", "HtmlElement", "HtmlAudioElement", "HtmlMediaElement", "MediaDevices", "MediaStream", "MediaStreamConstraints", "MediaStreamTrack", "RtcConfiguration", "RtcIceServer", "RtcIceTransportPolicy", "RtcIceCandidate", "RtcIceCandidateInit", "RtcPeerConnection", "RtcPeerConnectionIceEvent", "RtcPeerConnectionState", "RtcSessionDescriptionInit", "RtcSdpType", "RtcTrackEvent", "RtcRtpSender", "RtcSignalingState", "CssStyleDeclaration", "Crypto", "Performance"] }
+web-sys = { version = "0.3", features = ["Window", "Document", "Element", "Location", "Storage", "WebSocket", "CloseEvent", "MessageEvent", "Event", "ErrorEvent", "Navigator", "Clipboard", "Request", "RequestInit", "Response", "Headers", "AbortController", "AbortSignal", "Blob", "File", "FileList", "HtmlInputElement", "HtmlElement", "HtmlAudioElement", "HtmlMediaElement", "MediaDevices", "MediaStream", "MediaStreamConstraints", "MediaStreamTrack", "RtcConfiguration", "RtcIceServer", "RtcIceTransportPolicy", "RtcIceCandidate", "RtcIceCandidateInit", "RtcPeerConnection", "RtcPeerConnectionIceEvent", "RtcPeerConnectionState", "RtcSessionDescriptionInit", "RtcSdpType", "RtcTrackEvent", "RtcRtpSender", "RtcSignalingState", "CssStyleDeclaration", "Crypto", "Performance"] }
 
 [target.'cfg(target_os = "android")'.dependencies]
 jni = "0.21"
 
 [target.'cfg(not(any(target_os = "android", target_os = "ios", target_arch = "wasm32")))'.dependencies]
 arboard = { version = "3", default-features = false }
+rfd = "0.17"

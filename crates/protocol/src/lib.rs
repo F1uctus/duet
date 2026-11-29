@@ -190,6 +190,8 @@ pub struct Snapshot {
     pub revision: u64,
     pub mode: Mode,
     pub settings: GameSettings,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dictionary_size: Option<usize>,
     pub played_at: u64,
     pub match_key: String,
     pub phase: Phase,
@@ -316,6 +318,8 @@ pub struct RoomRequest {
     pub version: u8,
     #[serde(flatten)]
     pub settings: GameSettings,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub words: Option<Vec<String>>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -323,6 +327,8 @@ pub struct RoomInvite {
     pub room: String,
     pub host: String,
     pub guest: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dictionary_size: Option<usize>,
 }
 
 #[derive(Debug)]

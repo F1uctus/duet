@@ -24,6 +24,42 @@ fn send(game: &mut WordGame, seat: Seat, action: Action, now: u64) -> bool {
 }
 
 #[test]
+fn custom_dictionary_limits_settings_and_deals_again_when_all_words_were_used() {
+    let words: Vec<_> = ["берлога", "ветер", "груша", "дерево", "ёлка"]
+        .map(str::to_owned)
+        .into();
+    let mut game = game(Mode::Lan).with_dictionary(Some(words.clone()));
+    assert!(!send(&mut game, Seat::Host, Action::StartMatch, 0));
+    let mut settings = GameSettings::from(Difficulty::Hard);
+    settings.format = Format::Rounds;
+    settings.set_round_size(5);
+    assert!(send(
+        &mut game,
+        Seat::Host,
+        Action::SetSettings(settings),
+        0
+    ));
+    assert!(send(&mut game, Seat::Host, Action::StartMatch, 0));
+    for (round, seat) in Seat::ALL.into_iter().enumerate() {
+        let now = round as u64 * 100;
+        if round > 0 {
+            assert!(send(&mut game, seat, Action::NextRound, now));
+        }
+        assert!(send(&mut game, seat, Action::StartTurn, now));
+        let mut drawn = Vec::new();
+        for _ in 0..5 {
+            let view = game.view(seat, now);
+            assert_eq!(view.dictionary_size, Some(5));
+            assert!(game.view(seat.other(), now).word.is_none());
+            drawn.push(view.word.unwrap());
+            assert!(send(&mut game, seat, Action::Guessed, now));
+        }
+        drawn.sort();
+        assert_eq!(drawn, words);
+    }
+}
+
+#[test]
 fn ten_alternating_turns_keep_words_private_and_rematch_flips_starter() {
     let mut game = game(Mode::Shared);
     assert!(send(&mut game, Seat::Host, Action::StartMatch, 0));

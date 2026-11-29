@@ -33,10 +33,14 @@ pub fn connect(url: String, profile: Profile) -> Handle {
     handle
 }
 
-pub fn create_remote(settings: GameSettings, profile: Profile) -> Handle {
+pub fn create_remote(
+    settings: GameSettings,
+    words: Option<Vec<String>>,
+    profile: Profile,
+) -> Handle {
     let (handle, context) = channels();
     wasm_bindgen_futures::spawn_local(async move {
-        if let Err(message) = host_room(settings, profile, &context).await {
+        if let Err(message) = host_room(settings, words, profile, &context).await {
             event(&context.events, Event::Closed(message));
         }
     });
@@ -45,6 +49,7 @@ pub fn create_remote(settings: GameSettings, profile: Profile) -> Handle {
 
 async fn host_room(
     settings: GameSettings,
+    words: Option<Vec<String>>,
     profile: Profile,
     context: &Context,
 ) -> Result<(), String> {
@@ -52,9 +57,11 @@ async fn host_room(
     let window = web_sys::window().ok_or(unavailable)?;
     let origin = window.location().origin().map_err(|_| unavailable)?;
     let base = url::Url::parse(&origin).map_err(|_| unavailable)?;
+    let dictionary_size = words.as_ref().map(Vec::len);
     let request_body = serde_json::to_string(&RoomRequest {
         version: VERSION,
         settings,
+        words,
     })
     .map_err(|_| "Не удалось подготовить настройки комнаты")?;
     let abort = web_sys::AbortController::new().map_err(|_| unavailable)?;
@@ -90,6 +97,9 @@ async fn host_room(
         .as_string()
         .ok_or(unavailable)?;
     let data: RoomInvite = serde_json::from_str(&body).map_err(|_| unavailable)?;
+    if data.dictionary_size != dictionary_size {
+        return Err("Сервер не поддерживает пользовательский словарь".into());
+    }
     let link = InviteLink::make(&base, &data.room, &data.host, None);
     let invite = InviteLink::parse(&link).ok_or("Сервер вернул неверное приглашение")?;
     if context.input.is_closed() {

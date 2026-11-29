@@ -1,6 +1,7 @@
 import AVFoundation
 import Foundation
 import UIKit
+import UniformTypeIdentifiers
 
 func presenter() -> UIViewController? {
     let scene = UIApplication.shared.connectedScenes
@@ -31,6 +32,64 @@ func duetShowInput(_ title: UnsafePointer<CChar>, _ value: UnsafePointer<CChar>)
 func duetCopyInvite(_ value: UnsafePointer<CChar>) {
     let string = String(cString: value)
     DispatchQueue.main.async { UIPasteboard.general.string = string }
+}
+
+@_cdecl("duet_set_dark_theme")
+func duetSetDarkTheme(_ dark: Bool) {
+    DispatchQueue.main.async {
+        presenter()?.view.window?.overrideUserInterfaceStyle = dark ? .dark : .light
+    }
+}
+
+private var wordFilePicker: WordFilePicker?
+
+@_cdecl("duet_pick_words")
+func duetPickWords(_ limit: Int32) {
+    DispatchQueue.main.async {
+        guard let host = presenter() else { duet_word_file_result(nil, 0, 2); return }
+        let delegate = WordFilePicker(limit: Int(limit))
+        let picker = UIDocumentPickerViewController(forOpeningContentTypes: [.plainText], asCopy: true)
+        wordFilePicker = delegate
+        picker.delegate = delegate
+        host.present(picker, animated: true)
+    }
+}
+
+private final class WordFilePicker: NSObject, UIDocumentPickerDelegate {
+    let limit: Int
+
+    init(limit: Int) {
+        self.limit = limit
+    }
+
+    func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
+        wordFilePicker = nil
+        guard let url = urls.first else { return }
+        let limit = self.limit
+        DispatchQueue.global(qos: .userInitiated).async {
+            do {
+                let file = try FileHandle(forReadingFrom: url)
+                defer { try? file.close() }
+                var data = Data()
+                while data.count <= limit {
+                    let chunk = try file.read(upToCount: min(8192, limit + 1 - data.count)) ?? Data()
+                    if chunk.isEmpty { break }
+                    data.append(chunk)
+                }
+                guard data.count <= limit else { duet_word_file_result(nil, 0, 1); return }
+                data.withUnsafeBytes { buffer in
+                    let bytes = buffer.bindMemory(to: UInt8.self)
+                    duet_word_file_result(bytes.baseAddress, bytes.count, 0)
+                }
+            } catch {
+                duet_word_file_result(nil, 0, 2)
+            }
+        }
+    }
+
+    func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
+        wordFilePicker = nil
+    }
 }
 
 @_cdecl("duet_ask_microphone")

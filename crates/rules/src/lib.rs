@@ -2,6 +2,8 @@ use duet_protocol::*;
 use rand::{SeedableRng, rngs::SmallRng, seq::SliceRandom};
 use std::collections::VecDeque;
 
+pub mod dictionary;
+
 pub trait GameRules {
     fn phase(&self) -> Phase;
     fn tick(&mut self, now_ms: u64) -> bool;
@@ -25,7 +27,8 @@ pub struct WordGame {
     pause: Option<PauseReason>,
     first: Seat,
     active: Seat,
-    words: Vec<&'static str>,
+    dictionary: Option<Vec<String>>,
+    words: Vec<String>,
     outcomes: Vec<Outcome>,
     passes: [u32; 2],
     guesses: [u32; 2],
@@ -67,6 +70,7 @@ impl WordGame {
             external_votes: [false; 2],
             phase: Phase::Lobby,
             pause: None,
+            dictionary: None,
             words: vec![],
             outcomes: vec![],
             passes: [0; 2],
@@ -85,6 +89,17 @@ impl WordGame {
     pub fn with_identity(mut self, identity: String) -> Self {
         self.identity = identity;
         self
+    }
+
+    pub fn with_dictionary(mut self, words: Option<Vec<String>>) -> Self {
+        self.dictionary = words;
+        self
+    }
+
+    fn vocabulary(&self) -> &[String] {
+        self.dictionary
+            .as_deref()
+            .unwrap_or_else(|| dictionary::default_words())
     }
 
     pub fn command_floor(&self, seat: Seat) -> u64 {
@@ -171,13 +186,23 @@ impl WordGame {
     }
 
     fn deal_words(&mut self) {
-        let mut available: Vec<_> = include_str!("../words.txt")
-            .lines()
-            .filter(|word| !self.words.contains(word))
-            .collect();
         let count = self.settings.word_count();
-        let (words, _) = available.partial_shuffle(&mut self.rng, count);
-        self.words = words.to_vec();
+        let vocabulary = self
+            .dictionary
+            .as_deref()
+            .unwrap_or_else(|| dictionary::default_words());
+        let (mut fresh, mut previous): (Vec<_>, Vec<_>) = vocabulary
+            .iter()
+            .partition(|word| !self.words.contains(word));
+        let fresh_count = count.min(fresh.len());
+        let (fresh, _) = fresh.partial_shuffle(&mut self.rng, fresh_count);
+        let (repeated, _) = previous.partial_shuffle(&mut self.rng, count - fresh_count);
+        self.words = fresh
+            .iter()
+            .chain(repeated.iter())
+            .map(|word| (*word).clone())
+            .collect();
+        self.words.shuffle(&mut self.rng);
         self.outcomes.clear();
         self.round_guesses = 0;
         self.remaining_ms = 0;
@@ -220,14 +245,22 @@ impl WordGame {
         let host = seat == Seat::Host;
         let active = seat == self.active;
         match action {
-            Action::StartMatch if host && self.phase == Phase::Lobby && self.ready() => {
+            Action::StartMatch
+                if host
+                    && self.phase == Phase::Lobby
+                    && self.ready()
+                    && self.settings.word_count() <= self.vocabulary().len() =>
+            {
                 self.new_match(now)
             }
             Action::Rematch if host && self.phase == Phase::Finished && self.ready() => {
                 self.new_match(now)
             }
             Action::SetSettings(settings)
-                if host && self.phase == Phase::Lobby && settings.is_valid() =>
+                if host
+                    && self.phase == Phase::Lobby
+                    && settings.is_valid()
+                    && settings.word_count() <= self.vocabulary().len() =>
             {
                 self.settings = settings;
             }
@@ -353,6 +386,7 @@ impl GameRules for WordGame {
             revision: self.revision,
             mode: self.mode,
             settings: self.settings,
+            dictionary_size: self.dictionary.as_ref().map(|words| words.len()),
             played_at: self.played_at,
             match_key: self.match_key.clone(),
             phase: self.phase,

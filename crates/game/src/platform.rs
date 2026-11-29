@@ -1,4 +1,5 @@
 use crate::{Preferences, history::History};
+use duet_rules::dictionary::MAX_WORD_FILE_BYTES;
 use std::sync::Mutex;
 
 pub enum Event {
@@ -7,12 +8,18 @@ pub enum Event {
         allow(dead_code)
     )]
     Text(Option<String>),
+    WordFile(Result<Vec<u8>, WordFileError>),
     #[cfg(target_arch = "wasm32")]
     Invitation(String),
     #[cfg(target_arch = "wasm32")]
     Copied(bool),
     Microphone(bool),
     Network(bool),
+}
+
+pub enum WordFileError {
+    TooLarge,
+    Read,
 }
 
 static EVENTS: Mutex<Vec<Event>> = Mutex::new(Vec::new());
@@ -71,12 +78,19 @@ fn save_data(name: &str, data: &impl serde::Serialize) -> anyhow::Result<()> {
     use std::io::Write;
     let dir = data_dir().ok_or_else(|| anyhow::anyhow!("Каталог настроек недоступен"))?;
     std::fs::create_dir_all(&dir)?;
-    let temp = dir.join(format!("{name}.new"));
-    let mut file = std::fs::File::create(&temp)?;
-    file.write_all(&serde_json::to_vec(data)?)?;
-    file.sync_all()?;
-    std::fs::rename(temp, dir.join(name))?;
-    Ok(())
+    let bytes = serde_json::to_vec(data)?;
+    let temp = dir.join(format!("{name}.{}.{:016x}.new", std::process::id(), seed()));
+    let mut file = std::fs::File::create_new(&temp)?;
+    let result = (|| {
+        file.write_all(&bytes)?;
+        file.sync_all()?;
+        drop(file);
+        std::fs::rename(&temp, dir.join(name))
+    })();
+    if result.is_err() {
+        let _ = std::fs::remove_file(temp);
+    }
+    result.map_err(Into::into)
 }
 
 pub fn save(preferences: &Preferences) -> anyhow::Result<()> {
@@ -103,6 +117,25 @@ pub fn save_history(history: &History) -> anyhow::Result<()> {
     return save_data("history.json", history);
     #[cfg(target_arch = "wasm32")]
     save_browser("duet.history", history)
+}
+
+pub fn load_dictionary() -> Option<Vec<String>> {
+    #[cfg(not(target_arch = "wasm32"))]
+    let bytes = std::fs::read(data_dir()?.join("dictionary.json")).ok()?;
+    #[cfg(target_arch = "wasm32")]
+    let bytes = browser_storage()?
+        .get_item("duet.dictionary")
+        .ok()??
+        .into_bytes();
+    let words: Vec<String> = serde_json::from_slice(&bytes).ok()?;
+    duet_rules::dictionary::valid_dictionary(&words).then_some(words)
+}
+
+pub fn save_dictionary(words: &[String]) -> anyhow::Result<()> {
+    #[cfg(not(target_arch = "wasm32"))]
+    return save_data("dictionary.json", &words);
+    #[cfg(target_arch = "wasm32")]
+    save_browser("duet.dictionary", &words)
 }
 
 pub fn unix_ms() -> u64 {
@@ -206,13 +239,128 @@ pub fn scan() -> bool {
     false
 }
 
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+pub fn set_dark_theme(_dark: bool) {}
+
+#[cfg(not(any(target_os = "android", target_os = "ios", target_arch = "wasm32")))]
+pub fn pick_words() {
+    std::thread::spawn(|| {
+        use std::io::Read;
+        let Some(path) = rfd::FileDialog::new()
+            .set_title("Импорт словаря")
+            .add_filter("Текст UTF-8", &["txt"])
+            .pick_file()
+        else {
+            return;
+        };
+        let result = std::fs::File::open(path).and_then(|file| {
+            let mut bytes = Vec::new();
+            file.take((MAX_WORD_FILE_BYTES + 1) as u64)
+                .read_to_end(&mut bytes)?;
+            Ok(bytes)
+        });
+        emit(Event::WordFile(match result {
+            Ok(bytes) if bytes.len() <= MAX_WORD_FILE_BYTES => Ok(bytes),
+            Ok(_) => Err(WordFileError::TooLarge),
+            Err(_) => Err(WordFileError::Read),
+        }));
+    });
+}
+
+#[cfg(target_arch = "wasm32")]
+pub fn pick_words() {
+    use wasm_bindgen::{JsCast, closure::Closure};
+    const PENDING_RELEASE: &str = "data-pick-on-release";
+    let setup = || {
+        let body = web_sys::window()?.document()?.body()?;
+        let document = body.owner_document()?;
+        const PICKER_ID: &str = "duet-word-picker";
+        if let Some(input) = document.get_element_by_id(PICKER_ID) {
+            return input.dyn_into::<web_sys::HtmlInputElement>().ok();
+        }
+        let input = document
+            .create_element("input")
+            .ok()?
+            .dyn_into::<web_sys::HtmlInputElement>()
+            .ok()?;
+        input.set_id(PICKER_ID);
+        input.set_type("file");
+        input.set_accept(".txt,text/plain");
+        input.set_hidden(true);
+
+        let selected = input.clone();
+        let change = Closure::<dyn FnMut()>::new(move || {
+            if let Some(file) = selected.files().and_then(|files| files.get(0)) {
+                wasm_bindgen_futures::spawn_local(async move {
+                    let result = if file.size() > MAX_WORD_FILE_BYTES as f64 {
+                        Err(WordFileError::TooLarge)
+                    } else {
+                        wasm_bindgen_futures::JsFuture::from(file.array_buffer())
+                            .await
+                            .map(|buffer| js_sys::Uint8Array::new(&buffer).to_vec())
+                            .map_err(|_| WordFileError::Read)
+                    };
+                    emit(Event::WordFile(result));
+                });
+            }
+        });
+        let canvas = document.get_element_by_id("duet")?;
+        let file = input.clone();
+        let release = Closure::<dyn FnMut()>::new(move || {
+            if file.has_attribute(PENDING_RELEASE) {
+                let _ = file.remove_attribute(PENDING_RELEASE);
+                if file.show_picker().is_err() {
+                    file.click();
+                }
+            }
+        });
+        for event in ["pointerup", "touchend"] {
+            canvas
+                .add_event_listener_with_callback(event, release.as_ref().unchecked_ref())
+                .ok()?;
+        }
+        release.forget();
+        let file = input.clone();
+        let cancel = Closure::<dyn FnMut()>::new(move || {
+            let _ = file.remove_attribute(PENDING_RELEASE);
+        });
+        canvas
+            .add_event_listener_with_callback("pointercancel", cancel.as_ref().unchecked_ref())
+            .ok()?;
+        cancel.forget();
+        body.append_child(&input).ok()?;
+        input.set_onchange(Some(change.as_ref().unchecked_ref()));
+        change.forget();
+        Some(input)
+    };
+    if let Some(input) = setup() {
+        input.set_value("");
+        let _ = input.remove_attribute(PENDING_RELEASE);
+        // A touch activates the page on release, which can happen after Bevy processes the press.
+        if input.show_picker().is_err() {
+            let _ = input.set_attribute(PENDING_RELEASE, "");
+        }
+    } else {
+        emit(Event::WordFile(Err(WordFileError::Read)));
+    }
+}
+
+#[cfg(any(target_os = "android", target_os = "ios"))]
+fn word_file_failure(code: i32) -> WordFileError {
+    if code == 1 {
+        WordFileError::TooLarge
+    } else {
+        WordFileError::Read
+    }
+}
+
 #[cfg(target_os = "android")]
 mod mobile {
     use super::*;
     use jni::{
         JNIEnv, JavaVM,
-        objects::{JObject, JString, JValue},
-        sys::{jboolean, jobject},
+        objects::{JByteArray, JObject, JString, JValue},
+        sys::{jboolean, jint, jobject},
     };
 
     fn activity_call(name: &str, signature: &str, args: &[&str]) -> bool {
@@ -253,6 +401,40 @@ mod mobile {
     }
     pub fn scan() -> bool {
         activity_call("scanInvite", "()V", &[])
+    }
+
+    pub fn pick_words() {
+        if !activity_call(
+            "pickWords",
+            "(Ljava/lang/String;)V",
+            &[&MAX_WORD_FILE_BYTES.to_string()],
+        ) {
+            emit(Event::WordFile(Err(WordFileError::Read)));
+        }
+    }
+
+    pub fn set_dark_theme(dark: bool) {
+        let _ = activity_call(
+            "setDarkTheme",
+            "(Ljava/lang/String;)V",
+            &[if dark { "dark" } else { "light" }],
+        );
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_dev_f1uctus_duet_MainActivity_nativeWordFile(
+        env: JNIEnv,
+        _this: JObject,
+        data: JByteArray,
+        code: jint,
+    ) {
+        let result = if code != 0 {
+            Err(word_file_failure(code))
+        } else {
+            env.convert_byte_array(data)
+                .map_err(|_| WordFileError::Read)
+        };
+        emit(Event::WordFile(result));
     }
     pub fn copy(value: &str) -> bool {
         activity_call("copyInvite", "(Ljava/lang/String;)V", &[value])
@@ -315,6 +497,8 @@ mod mobile {
     unsafe extern "C" {
         fn duet_show_input(title: *const c_char, value: *const c_char);
         fn duet_scan_invite();
+        fn duet_pick_words(limit: i32);
+        fn duet_set_dark_theme(dark: bool);
         fn duet_copy_invite(value: *const c_char);
         fn duet_ask_microphone();
         pub fn duet_release_audio_session();
@@ -329,6 +513,28 @@ mod mobile {
     pub fn scan() -> bool {
         unsafe { duet_scan_invite() };
         true
+    }
+
+    pub fn pick_words() {
+        unsafe { duet_pick_words(MAX_WORD_FILE_BYTES as i32) }
+    }
+
+    pub fn set_dark_theme(dark: bool) {
+        unsafe { duet_set_dark_theme(dark) }
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "C" fn duet_word_file_result(data: *const u8, len: usize, code: i32) {
+        let result = match (code, data.is_null(), len) {
+            (code, _, _) if code != 0 => Err(word_file_failure(code)),
+            (_, _, 0) => Ok(Vec::new()),
+            (_, true, _) => Err(WordFileError::Read),
+            (_, false, len) if len <= MAX_WORD_FILE_BYTES => {
+                Ok(unsafe { std::slice::from_raw_parts(data, len) }.to_vec())
+            }
+            _ => Err(WordFileError::TooLarge),
+        };
+        emit(Event::WordFile(result));
     }
     pub fn copy(value: &str) -> bool {
         let Ok(value) = CString::new(value) else {

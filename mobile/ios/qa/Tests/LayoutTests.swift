@@ -39,7 +39,7 @@ final class LayoutTests: XCTestCase {
         let wide = image.size.width > image.size.height
         let sampled = render(image, size: CGSize(width: 100, height: 100), scale: 1)
         guard let raster = sampled.cgImage else { return (wide, false, false) }
-        let edges = [(8, 38), (92, 38), (8, 77), (92, 77), (52, 90)].allSatisfy { x, y in
+        let edges = [(1, 38), (99, 38), (1, 77), (99, 77), (4, 98)].allSatisfy { x, y in
             guard let (red, green, blue) = pixel(in: raster, x: x, y: y) else { return false }
             return (230...255).contains(red) && (228...255).contains(green) && (219...253).contains(blue)
         }

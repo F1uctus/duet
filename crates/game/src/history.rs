@@ -10,6 +10,8 @@ pub struct Record {
     pub played_at: u64,
     pub mode: Mode,
     pub settings: GameSettings,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dictionary_size: Option<usize>,
     pub words: usize,
     pub seconds: u64,
     pub players: [Profile; 2],
@@ -39,6 +41,7 @@ impl Record {
             played_at: view.played_at,
             mode: view.mode,
             settings: view.settings,
+            dictionary_size: view.dictionary_size,
             words: view.settings.word_count(),
             seconds: view.settings.seconds(),
             players: [first.clone(), second.clone()],

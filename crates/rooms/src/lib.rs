@@ -14,7 +14,7 @@ use base64::{
     engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD},
 };
 use duet_protocol::*;
-use duet_rules::{GameRules, WordGame};
+use duet_rules::{GameRules, WordGame, dictionary};
 use futures_util::{SinkExt, StreamExt};
 use hmac::{Hmac, Mac};
 use sha1::Sha1;
@@ -154,6 +154,14 @@ impl Hub {
     }
 
     pub fn create(&self, settings: impl Into<GameSettings>) -> Option<RoomInvite> {
+        self.create_with_dictionary(settings, None)
+    }
+
+    pub fn create_with_dictionary(
+        &self,
+        settings: impl Into<GameSettings>,
+        words: Option<Vec<String>>,
+    ) -> Option<RoomInvite> {
         let settings = settings.into();
         let mut rooms = self.0.rooms.lock().unwrap();
         if rooms.len() >= 128 {
@@ -164,12 +172,14 @@ impl Hub {
             room: token(),
             host: token(),
             guest: token(),
+            dictionary_size: words.as_ref().map(Vec::len),
         };
         rooms.insert(
             invite.room.clone(),
             Arc::new(Room {
                 data: Mutex::new(RoomData {
                     game: WordGame::new(self.0.mode, settings, rand::random())
+                        .with_dictionary(words)
                         .with_identity(invite.room.clone()),
                     invites: [Some(invite.host.clone()), Some(invite.guest.clone())],
                     players: [None, None],
@@ -375,7 +385,7 @@ pub fn router(hub: Hub, web: WebAssets, origin: String) -> Router {
         .route("/api/rooms", post(create_room))
         .route("/room/{id}/ws", get(upgrade))
         .fallback(get(static_file))
-        .layer(DefaultBodyLimit::max(4096))
+        .layer(DefaultBodyLimit::max(dictionary::MAX_WORD_FILE_BYTES))
         .with_state(HttpState {
             hub,
             web,
@@ -398,10 +408,15 @@ async fn create_room(
     if state.hub.0.mode != Mode::Remote || !allowed(&headers, &state.origin) {
         return StatusCode::FORBIDDEN.into_response();
     }
-    if body.version != VERSION || !body.settings.is_valid() {
+    if body.version != VERSION
+        || !body.settings.is_valid()
+        || body.words.as_ref().is_some_and(|words| {
+            words.len() < body.settings.word_count() || !dictionary::valid_dictionary(words)
+        })
+    {
         return StatusCode::BAD_REQUEST.into_response();
     }
-    match state.hub.create(body.settings) {
+    match state.hub.create_with_dictionary(body.settings, body.words) {
         Some(invite) => ([(header::CACHE_CONTROL, "no-store")], Json(invite)).into_response(),
         None => StatusCode::SERVICE_UNAVAILABLE.into_response(),
     }
