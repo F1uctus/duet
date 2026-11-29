@@ -20,7 +20,7 @@ final class LayoutTests: XCTestCase {
         var shot = XCUIScreen.main.screenshot()
         var layout = inspect(shot.image)
         let deadline = Date(timeIntervalSinceNow: 35)
-        while (layout.wide != wide || !layout.edges || !layout.card) && Date() < deadline {
+        while (layout.wide != wide || !layout.edges || !layout.card || !layout.actions) && Date() < deadline {
             RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.4))
             shot = XCUIScreen.main.screenshot()
             layout = inspect(shot.image)
@@ -33,12 +33,13 @@ final class LayoutTests: XCTestCase {
         XCTAssertEqual(layout.wide, wide, orientation)
         XCTAssertTrue(layout.edges, "The game background must fill the window in \(orientation)")
         XCTAssertTrue(layout.card, "The game card must be visible in \(orientation)")
+        XCTAssertTrue(layout.actions, "Both scoring buttons must be visible in the lower half in \(orientation)")
     }
 
-    private func inspect(_ image: UIImage) -> (wide: Bool, edges: Bool, card: Bool) {
+    private func inspect(_ image: UIImage) -> (wide: Bool, edges: Bool, card: Bool, actions: Bool) {
         let wide = image.size.width > image.size.height
         let sampled = render(image, size: CGSize(width: 100, height: 100), scale: 1)
-        guard let raster = sampled.cgImage else { return (wide, false, false) }
+        guard let raster = sampled.cgImage else { return (wide, false, false, false) }
         let edges = [(1, 38), (99, 38), (1, 77), (99, 77), (4, 98)].allSatisfy { x, y in
             guard let (red, green, blue) = pixel(in: raster, x: x, y: y) else { return false }
             return (230...255).contains(red) && (228...255).contains(green) && (219...253).contains(blue)
@@ -47,7 +48,11 @@ final class LayoutTests: XCTestCase {
             guard let (red, green, blue) = pixel(in: raster, x: x, y: y) else { return false }
             return (22...55).contains(red) && (26...62).contains(green) && (56...96).contains(blue)
         }
-        return (wide, edges, card)
+        let pass = pixel(in: raster, x: wide ? 37 : 25, y: 82)
+        let guessed = pixel(in: raster, x: wide ? 63 : 75, y: 82)
+        let actions = pass.map { Int($0.0) - Int($0.1) > 10 } == true
+            && guessed.map { Int($0.1) - Int($0.0) > 25 } == true
+        return (wide, edges, card, actions)
     }
 
     private func render(_ image: UIImage, size: CGSize, scale: CGFloat) -> UIImage {

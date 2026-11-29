@@ -20,6 +20,11 @@ use web_time::Instant;
 mod dictionary_ui;
 use dictionary_ui::DictionaryEditor;
 
+const GAME_BOTTOM: f32 = 28.0;
+const GAME_FOOTER_GAP: f32 = 24.0;
+const SCORE_GAP: f32 = 12.0;
+const BUTTON_HEIGHT: f32 = 49.0;
+
 const INK: Color = Color::srgb_u8(31, 34, 50);
 const PAPER: Color = Color::srgb_u8(247, 245, 240);
 const MINT: Color = Color::srgb_u8(203, 251, 206);
@@ -619,6 +624,16 @@ impl State {
                 .is_some_and(|view| view.phase == Phase::Playing && view.seat == view.active)
     }
 
+    fn score_button_size(&self) -> Option<f32> {
+        if !self.action_buttons() {
+            return None;
+        }
+        let width = self.content_width().min(self.viewport.x) - 2.0 * self.horizontal_padding();
+        // In a short landscape window the height limits the width of the centered row.
+        let space = self.viewport.y * 0.5 - GAME_BOTTOM - BUTTON_HEIGHT - GAME_FOOTER_GAP;
+        Some(((width - SCORE_GAP) * 0.5).min(space.max(60.0)).max(1.0))
+    }
+
     fn compact_turn(&self) -> bool {
         self.page == Page::Game && self.viewport.y < 720.0
     }
@@ -954,7 +969,18 @@ fn rebuild(
         colors,
     };
     let side = state.horizontal_padding();
-    let is_game = state.page == Page::Game;
+    let footer_phase = state
+        .view
+        .as_ref()
+        .filter(|_| state.page == Page::Game)
+        .map(|view| view.phase);
+    let score_button_size = state.score_button_size();
+    let reserved = footer_phase.map_or(0.0, |_| {
+        GAME_BOTTOM
+            + BUTTON_HEIGHT
+            + SCORE_GAP
+            + score_button_size.map_or(0.0, |size| size + GAME_FOOTER_GAP)
+    });
     let top = if cfg!(target_os = "ios") {
         if state.compact_turn() && state.wide {
             23.0
@@ -981,7 +1007,11 @@ fn rebuild(
                 Scroller,
                 Node {
                     width: percent(100),
-                    height: percent(100),
+                    height: if reserved > 0.0 {
+                        px((state.viewport.y - reserved).max(0.0))
+                    } else {
+                        percent(100)
+                    },
                     justify_content: JustifyContent::Center,
                     align_items: AlignItems::FlexStart,
                     overflow: Overflow::scroll_y(),
@@ -993,18 +1023,13 @@ fn rebuild(
                     .spawn(Node {
                         width: percent(100),
                         max_width: px(state.content_width()),
-                        min_height: if is_game {
-                            px(state.viewport.y)
-                        } else {
-                            Val::Auto
-                        },
                         flex_direction: FlexDirection::Column,
                         flex_shrink: 0.0,
                         padding: UiRect {
                             left: px(side),
                             right: px(side),
                             top: px(top),
-                            bottom: px(28),
+                            bottom: px(if reserved > 0.0 { 0.0 } else { GAME_BOTTOM }),
                         },
                         row_gap: px(if state.compact_turn() && state.wide {
                             8
@@ -1015,6 +1040,30 @@ fn rebuild(
                     })
                     .with_children(|page| draw_page(page, &skin, &state));
             });
+            if let Some(phase) = footer_phase {
+                root.spawn(Node {
+                    position_type: PositionType::Absolute,
+                    bottom: px(GAME_BOTTOM),
+                    left: px(0),
+                    right: px(0),
+                    justify_content: JustifyContent::Center,
+                    ..default()
+                })
+                .with_children(|anchor| {
+                    anchor
+                        .spawn(Node {
+                            width: percent(100),
+                            max_width: px(state.content_width()),
+                            flex_direction: FlexDirection::Column,
+                            row_gap: px(GAME_FOOTER_GAP),
+                            padding: UiRect::axes(px(side), px(0)),
+                            ..default()
+                        })
+                        .with_children(|footer| {
+                            draw_match_footer(footer, &skin, phase, score_button_size)
+                        });
+                });
+            }
             if state.confirm_exit {
                 root.spawn((
                     Node {
@@ -1077,7 +1126,7 @@ fn button(
             Button,
             action,
             Node {
-                min_height: px(49),
+                min_height: px(BUTTON_HEIGHT),
                 justify_content: JustifyContent::Center,
                 align_items: AlignItems::Center,
                 padding: UiRect::axes(px(12), px(8)),
@@ -1407,7 +1456,6 @@ fn draw_page(parent: &mut ChildSpawnerCommands, skin: &Skin<'_>, state: &State) 
             if !state.msg.is_empty() {
                 body(parent, skin, &state.msg);
             }
-            draw_match_footer(parent, skin, state);
         }
     }
     if !matches!(state.page, Page::Game | Page::Dictionary) && !state.msg.is_empty() {
@@ -1841,22 +1889,18 @@ fn draw_voice(parent: &mut ChildSpawnerCommands, skin: &Skin<'_>, state: &State,
     }
 }
 
-fn draw_match_footer(parent: &mut ChildSpawnerCommands, skin: &Skin<'_>, state: &State) {
-    let gap = 12.0;
-    let has_actions = state.action_buttons();
-    let footer_gap = if state.compact_turn() { 10.0 } else { 20.0 };
-    if has_actions {
-        let width = state.content_width().min(state.viewport.x) - 2.0 * state.horizontal_padding();
-        let lower_half_space = state.viewport.y * 0.5 - 28.0 - 49.0 - footer_gap - gap;
-        let side = ((width - gap) * 0.5)
-            .min(lower_half_space.max(72.0))
-            .max(1.0);
+fn draw_match_footer(
+    parent: &mut ChildSpawnerCommands,
+    skin: &Skin<'_>,
+    phase: Phase,
+    button_size: Option<f32>,
+) {
+    if let Some(side) = button_size {
         parent
             .spawn(Node {
-                column_gap: px(gap),
-                margin: UiRect::top(Val::Auto),
+                height: px(side),
+                column_gap: px(SCORE_GAP),
                 justify_content: JustifyContent::Center,
-                flex_shrink: 0.0,
                 ..default()
             })
             .with_children(|actions| {
@@ -1891,32 +1935,17 @@ fn draw_match_footer(parent: &mut ChildSpawnerCommands, skin: &Skin<'_>, state: 
                 }
             });
     }
-    if let Some(view) = &state.view {
-        parent
-            .spawn(Node {
-                flex_direction: FlexDirection::Column,
-                margin: UiRect::top(if has_actions {
-                    px(footer_gap)
-                } else {
-                    Val::Auto
-                }),
-                flex_shrink: 0.0,
-                ..default()
-            })
-            .with_children(|footer| {
-                button(
-                    footer,
-                    skin,
-                    if view.phase == Phase::Finished {
-                        "К списку игр"
-                    } else {
-                        "Выйти"
-                    },
-                    Click::Back,
-                    false,
-                )
-            });
-    }
+    button(
+        parent,
+        skin,
+        if phase == Phase::Finished {
+            "К списку игр"
+        } else {
+            "Выйти"
+        },
+        Click::Back,
+        false,
+    );
 }
 
 fn draw_word(parent: &mut ChildSpawnerCommands, skin: &Skin<'_>, state: &State, view: &Snapshot) {
